@@ -1,0 +1,58 @@
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Environnements
+.venv/
+venv/
+env/
+
+# IDE
+.vscode/
+.idea/
+
+# Secrets
+.env
+
+# Bases de donnees
+*.db
+*.sqlite
+*.sqlite3
+
+# Datasets
+data/raw/*
+!data/raw/.gitkeep
+
+data/processed/*
+!data/processed/.gitkeep
+
+data/matrices/*
+!data/matrices/.gitkeep
+
+# Modeles entraines
+artifacts/models/*
+!artifacts/models/.gitkeep
+
+# Videos
+frontend/assets/videos/*
+!frontend/assets/videos/.gitkeep
+
+# Miniatures
+frontend/assets/thumbnails/*
+!frontend/assets/thumbnails/.gitkeep
+
+# Fichiers volumineux
+*.mp4
+*.zip
+*.parquet
+*.npz
+*.npy
+*.pkl
+*.joblib
+*.pt
+*.pth
+
+# Windows
+Thumbs.db
+Desktop.ini
