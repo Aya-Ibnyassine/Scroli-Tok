@@ -1,425 +1,188 @@
-(() => {
-  const container = document.getElementById("feed-container");
-  const modeBadge = document.getElementById("feed-mode-badge");
-  const refreshBtn = document.getElementById("refresh-feed-btn");
-
-  if (!container) return;
+document.addEventListener("DOMContentLoaded", async () => {
+  const viewport = document.getElementById("feed-viewport");
+  if (!viewport) return;
 
   let isMuted = true;
-  let activeVideoId = null;
-  let currentOffset = 0;
-  let isLoadingFeed = false;
+  const preferredCats = JSON.parse(localStorage.getItem("scrolitok_categories") || "[]");
+  const favorites = new Set(JSON.parse(localStorage.getItem("scrolitok_favorites") || "[]"));
+  const liked = new Set(JSON.parse(localStorage.getItem("scrolitok_likes") || "[]"));
 
-  // Suivi d'engagement par vidéo (uniquement lorsque visible, non en pause et onglet actif)
-  const watchState = new Map();
-
-  function getOrCreateWatchState(videoId, videoDurationSec) {
-    if (!watchState.has(videoId)) {
-      watchState.set(videoId, {
-        videoId,
-        activeWatchMs: 0,
-        lastTickTime: null,
-        isVisible: false,
-        isPaused: true,
-        replayCount: 0,
-        lastLoopTime: 0,
-        videoDurationSec: Number(videoDurationSec) || 15,
-        flushed: false,
-      });
+  // Récupération des vidéos depuis l'API ou fallback local
+  let videos = [];
+  try {
+    if (window.ScroliAPI?.getRecommendations) {
+      videos = await window.ScroliAPI.getRecommendations(preferredCats);
     }
-    return watchState.get(videoId);
+  } catch {
+    videos = [];
   }
 
-  function accumulateWatchTime(state, now = performance.now()) {
-    const tabVisible = document.visibilityState === "visible";
-    if (state.isVisible && !state.isPaused && tabVisible && state.lastTickTime !== null) {
-      const delta = Math.max(0, now - state.lastTickTime);
-      state.activeWatchMs += delta;
-    }
-    state.lastTickTime = state.isVisible && !state.isPaused && tabVisible ? now : null;
-  }
-
-  function flushWatchInteraction(videoId, eventType = "watch_end") {
-    const state = watchState.get(videoId);
-    if (!state) return;
-
-    accumulateWatchTime(state);
-    const playDurationSec = Number((state.activeWatchMs / 1000).toFixed(2));
-    const durationSec = state.videoDurationSec > 0 ? state.videoDurationSec : 15;
-    const watchRatio = Number((playDurationSec / durationSec).toFixed(3));
-    const quickSkip = playDurationSec < 2.0 && watchRatio < 0.25;
-
-    if (playDurationSec >= 0.25 || eventType === "skip" || eventType === "replay") {
-      ScroliAPI.sendInteraction({
-        video_id: videoId,
-        event_type: eventType,
-        play_duration: playDurationSec,
-        video_duration: durationSec,
-        watch_ratio: watchRatio,
-        replay_count: state.replayCount,
-        quick_skip: quickSkip,
-        client_timestamp: new Date().toISOString(),
-      });
-    }
-
-    state.activeWatchMs = 0;
-    state.lastTickTime = null;
-  }
-
-  function normalizeTags(tags) {
-    if (!tags) return [];
-    const list = Array.isArray(tags) ? tags : String(tags).split(/[,|#\s]+/);
-    return list
-      .map((t) => t.trim())
-      .filter(Boolean)
-      .map((t) => (t.startsWith("#") ? t : `#${t}`));
-  }
-
-  function normalizeItems(payload) {
-    if (!payload) return [];
-    if (Array.isArray(payload)) return payload;
-    if (Array.isArray(payload.items)) return payload.items;
-    if (Array.isArray(payload.videos)) return payload.videos;
-    return [];
-  }
-
-  function buildReelCard(item) {
-    const videoId = item.video_id || item.id;
-    const title = item.title || "Vidéo courte ScroliTok";
-    const description = item.description || "";
-    const category = item.category || "général";
-    const tags = normalizeTags(item.tags);
-    const durationSec = Number(item.duration || item.video_duration || 15);
-    const videoSrc = item.video_path || item.video_url || `assets/videos/${videoId}.mp4`;
-    const posterSrc = item.thumbnail_path || item.thumbnail_url || "";
-    const reasonText = item.reason || item.explanation || "";
-    const isLiked = Boolean(item.liked);
-    const isFavorited = Boolean(item.favorited);
-
-    getOrCreateWatchState(videoId, durationSec);
-
-    const card = document.createElement("article");
-    card.className = "reel-card is-paused";
-    card.dataset.videoId = videoId;
-
-    const videoEl = document.createElement("video");
-    videoEl.className = "reel-video";
-    videoEl.src = videoSrc;
-    if (posterSrc) videoEl.poster = posterSrc;
-    videoEl.loop = true;
-    videoEl.playsInline = true;
-    videoEl.preload = "metadata";
-    videoEl.muted = isMuted;
-
-    const gradientEl = document.createElement("div");
-    gradientEl.className = "reel-overlay-gradient";
-
-    const centerPlayEl = document.createElement("div");
-    centerPlayEl.className = "reel-center-play";
-    centerPlayEl.textContent = "▶";
-
-    const progressBarEl = document.createElement("div");
-    progressBarEl.className = "reel-progress-bar";
-    const progressFillEl = document.createElement("div");
-    progressFillEl.className = "reel-progress-fill";
-    progressBarEl.appendChild(progressFillEl);
-
-    // Barre d'actions à droite
-    const actionsEl = document.createElement("div");
-    actionsEl.className = "reel-actions";
-
-    const playPauseBtn = document.createElement("button");
-    playPauseBtn.type = "button";
-    playPauseBtn.className = "action-btn";
-    playPauseBtn.setAttribute("aria-label", "Lecture ou pause");
-    playPauseBtn.innerHTML = `<span class="action-circle">❚❚</span><span>Pause</span>`;
-
-    const muteBtn = document.createElement("button");
-    muteBtn.type = "button";
-    muteBtn.className = "action-btn";
-    muteBtn.setAttribute("aria-label", "Activer ou couper le son");
-    muteBtn.innerHTML = `<span class="action-circle">${isMuted ? "🔇" : "🔊"}</span><span>${isMuted ? "Muet" : "Son"}</span>`;
-
-    const likeBtn = document.createElement("button");
-    likeBtn.type = "button";
-    likeBtn.className = `action-btn ${isLiked ? "liked" : ""}`;
-    likeBtn.setAttribute("aria-label", "Aimer la vidéo");
-    likeBtn.innerHTML = `<span class="action-circle">♥</span><span>Like</span>`;
-
-    const favBtn = document.createElement("button");
-    favBtn.type = "button";
-    favBtn.className = `action-btn ${isFavorited ? "favorited" : ""}`;
-    favBtn.setAttribute("aria-label", "Ajouter aux favoris");
-    favBtn.innerHTML = `<span class="action-circle">★</span><span>Favori</span>`;
-
-    actionsEl.append(playPauseBtn, muteBtn, likeBtn, favBtn);
-
-    // Métadonnées en bas à gauche
-    const metaEl = document.createElement("div");
-    metaEl.className = "reel-meta";
-
-    const badgesEl = document.createElement("div");
-    badgesEl.className = "reel-badges";
-
-    const catBadge = document.createElement("span");
-    catBadge.className = "category-badge";
-    catBadge.textContent = category;
-    badgesEl.appendChild(catBadge);
-
-    if (reasonText) {
-      const reasonBadge = document.createElement("span");
-      reasonBadge.className = "reason-badge";
-      reasonBadge.textContent = reasonText;
-      badgesEl.appendChild(reasonBadge);
-    }
-
-    const titleEl = document.createElement("h2");
-    titleEl.className = "reel-title";
-    titleEl.textContent = title;
-
-    metaEl.append(badgesEl, titleEl);
-
-    if (description) {
-      const descEl = document.createElement("p");
-      descEl.className = "reel-description";
-      descEl.textContent = description;
-      metaEl.appendChild(descEl);
-    }
-
-    if (tags.length > 0) {
-      const tagsEl = document.createElement("div");
-      tagsEl.className = "reel-tags";
-      tagsEl.textContent = tags.join(" ");
-      metaEl.appendChild(tagsEl);
-    }
-
-    function updatePlayPauseUI() {
-      const paused = videoEl.paused;
-      const st = getOrCreateWatchState(videoId, durationSec);
-      accumulateWatchTime(st);
-      st.isPaused = paused;
-      if (!paused && st.isVisible) {
-        st.lastTickTime = performance.now();
+  if (!videos || videos.length === 0) {
+    videos = [
+      {
+        video_id: "101",
+        author: "@aya_ai",
+        category: preferredCats[0] || "Tech & IA",
+        caption: "Comment fonctionne un système de recommandation vidéo en temps réel.",
+        src: "assets/videos/sample1.mp4",
+        likes: 1240
+      },
+      {
+        video_id: "102",
+        author: "@chef_fes",
+        category: preferredCats[1] || "Cuisine",
+        caption: "Recette rapide en 30 secondes chrono.",
+        src: "assets/videos/sample2.mp4",
+        likes: 890
+      },
+      {
+        video_id: "103",
+        author: "@atlas_vibes",
+        category: preferredCats[2] || "Voyage",
+        caption: "Coucher de soleil sur la côte méditerranéenne.",
+        src: "assets/videos/sample3.mp4",
+        likes: 2150
       }
-      card.classList.toggle("is-paused", paused);
-      playPauseBtn.innerHTML = paused
-        ? `<span class="action-circle">▶</span><span>Lecture</span>`
-        : `<span class="action-circle">❚❚</span><span>Pause</span>`;
-    }
-
-    async function togglePlay() {
-      if (videoEl.paused) {
-        try {
-          await videoEl.play();
-        } catch {
-          // Lecture bloquée par le navigateur si interaction utilisateur requise
-        }
-      } else {
-        videoEl.pause();
-      }
-      updatePlayPauseUI();
-    }
-
-    // Clic sur la vidéo pour Play/Pause
-    videoEl.addEventListener("click", togglePlay);
-    playPauseBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      togglePlay();
-    });
-
-    // Gestion du son globale sur le flux
-    muteBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      isMuted = !isMuted;
-      container.querySelectorAll("video.reel-video").forEach((v) => {
-        v.muted = isMuted;
-      });
-      container.querySelectorAll("button[aria-label='Activer ou couper le son']").forEach((btn) => {
-        btn.innerHTML = `<span class="action-circle">${isMuted ? "🔇" : "🔊"}</span><span>${isMuted ? "Muet" : "Son"}</span>`;
-      });
-    });
-
-    // Like / retrait du Like
-    likeBtn.addEventListener("click", async (e) => {
-      e.stopPropagation();
-      const nextLiked = !likeBtn.classList.contains("liked");
-      likeBtn.classList.toggle("liked", nextLiked);
-
-      const st = getOrCreateWatchState(videoId, durationSec);
-      accumulateWatchTime(st);
-      await ScroliAPI.sendInteraction({
-        video_id: videoId,
-        event_type: nextLiked ? "like" : "unlike",
-        play_duration: Number((st.activeWatchMs / 1000).toFixed(2)),
-        video_duration: durationSec,
-        watch_ratio: Number(((st.activeWatchMs / 1000) / durationSec).toFixed(3)),
-        client_timestamp: new Date().toISOString(),
-      });
-      ScroliAPI.toggleLike(videoId).catch(() => {});
-    });
-
-    // Favoris / retrait des favoris
-    favBtn.addEventListener("click", async (e) => {
-      e.stopPropagation();
-      const nextFav = !favBtn.classList.contains("favorited");
-      favBtn.classList.toggle("favorited", nextFav);
-
-      const st = getOrCreateWatchState(videoId, durationSec);
-      accumulateWatchTime(st);
-      await ScroliAPI.sendInteraction({
-        video_id: videoId,
-        event_type: nextFav ? "favorite" : "unfavorite",
-        play_duration: Number((st.activeWatchMs / 1000).toFixed(2)),
-        video_duration: durationSec,
-        watch_ratio: Number(((st.activeWatchMs / 1000) / durationSec).toFixed(3)),
-        client_timestamp: new Date().toISOString(),
-      });
-      ScroliAPI.toggleFavorite(videoId).catch(() => {});
-    });
-
-    // Barre de progression et détection du visionnage répété (boucle)
-    videoEl.addEventListener("timeupdate", () => {
-      if (!videoEl.duration || Number.isNaN(videoEl.duration)) return;
-      const pct = Math.min(100, Math.max(0, (videoEl.currentTime / videoEl.duration) * 100));
-      progressFillEl.style.width = `${pct}%`;
-
-      const st = getOrCreateWatchState(videoId, videoEl.duration);
-      if (
-        st.isVisible &&
-        videoEl.currentTime < st.lastLoopTime - 0.5 &&
-        st.lastLoopTime > videoEl.duration * 0.65
-      ) {
-        st.replayCount += 1;
-        flushWatchInteraction(videoId, "replay");
-      }
-      st.lastLoopTime = videoEl.currentTime;
-    });
-
-    videoEl.addEventListener("play", updatePlayPauseUI);
-    videoEl.addEventListener("pause", updatePlayPauseUI);
-
-    card.append(videoEl, gradientEl, centerPlayEl, actionsEl, metaEl, progressBarEl);
-    return card;
+    ];
   }
 
+  function saveState() {
+    localStorage.setItem("scrolitok_favorites", JSON.stringify(Array.from(favorites)));
+    localStorage.setItem("scrolitok_likes", JSON.stringify(Array.from(liked)));
+  }
+
+  function recordHistory(video, watchRatio) {
+    const history = JSON.parse(localStorage.getItem("scrolitok_history") || "[]");
+    const filtered = history.filter((item) => item.video_id !== video.video_id);
+    filtered.unshift({
+      ...video,
+      watch_ratio: Number(watchRatio.toFixed(2)),
+      watched_at: new Date().toISOString()
+    });
+    localStorage.setItem("scrolitok_history", JSON.stringify(filtered.slice(0, 50)));
+
+    if (window.ScroliAPI?.logInteraction) {
+      window.ScroliAPI.logInteraction({
+        video_id: video.video_id,
+        watch_ratio: Number(watchRatio.toFixed(2))
+      }).catch(() => {});
+    }
+  }
+
+  viewport.innerHTML = videos
+    .map((v) => {
+      const isLiked = liked.has(String(v.video_id));
+      const isSaved = favorites.has(String(v.video_id));
+      return `
+        <section class="video-slide" data-video-id="${v.video_id}">
+          <div class="player-card">
+            <div class="player-top-bar">
+              <span class="pill-badge"># ${v.category || "Tendance"}</span>
+              <button type="button" class="mute-btn" title="Son">${isMuted ? "🔇" : "🔊"}</button>
+            </div>
+
+            <video src="${v.src}" loop playsinline ${isMuted ? "muted" : ""}></video>
+
+            <div class="player-overlay">
+              <div class="video-author">${v.author || "@createur"}</div>
+              <p class="video-caption">${v.caption || ""}</p>
+            </div>
+
+            <div class="progress-track">
+              <div class="progress-fill"></div>
+            </div>
+          </div>
+
+          <div class="action-rail">
+            <div class="action-item">
+              <button type="button" class="action-btn like-btn ${isLiked ? "liked" : ""}" data-id="${v.video_id}">♥</button>
+              <span class="action-count">${(v.likes || 0) + (isLiked ? 1 : 0)}</span>
+            </div>
+            <div class="action-item">
+              <button type="button" class="action-btn save-btn ${isSaved ? "saved" : ""}" data-id="${v.video_id}">★</button>
+              <span class="action-count">Favori</span>
+            </div>
+          </div>
+        </section>
+      `;
+    })
+    .join("");
+
+  // Gestion lecture automatique, barre de progression et suivi du watch_ratio
+  const slides = document.querySelectorAll(".video-slide");
   const observer = new IntersectionObserver(
     (entries) => {
       entries.forEach((entry) => {
-        const card = entry.target;
-        const videoEl = card.querySelector("video.reel-video");
-        const videoId = card.dataset.videoId;
-        if (!videoEl || !videoId) return;
+        const slide = entry.target;
+        const videoEl = slide.querySelector("video");
+        const videoObj = videos.find((item) => String(item.video_id) === slide.dataset.videoId);
+        if (!videoEl || !videoObj) return;
 
-        const durationSec = videoEl.duration && !Number.isNaN(videoEl.duration) ? videoEl.duration : 15;
-        const st = getOrCreateWatchState(videoId, durationSec);
-
-        if (entry.isIntersecting && entry.intersectionRatio >= 0.65) {
-          if (activeVideoId && activeVideoId !== videoId) {
-            flushWatchInteraction(activeVideoId, "scroll_next");
-          }
-          activeVideoId = videoId;
-          st.isVisible = true;
-          st.lastTickTime = performance.now();
+        if (entry.isIntersecting) {
           videoEl.muted = isMuted;
-          videoEl.play().catch(() => {
-            card.classList.add("is-paused");
-          });
+          videoEl.play().catch(() => {});
         } else {
-          if (st.isVisible) {
-            accumulateWatchTime(st);
-            const watchedSec = st.activeWatchMs / 1000;
-            const eventName = watchedSec < 2.0 ? "skip" : "watch_end";
-            flushWatchInteraction(videoId, eventName);
+          if (!videoEl.paused && videoEl.duration > 0) {
+            recordHistory(videoObj, videoEl.currentTime / videoEl.duration);
           }
-          st.isVisible = false;
-          st.isPaused = true;
-          st.lastTickTime = null;
-          if (!videoEl.paused) {
-            videoEl.pause();
-          }
+          videoEl.pause();
         }
       });
     },
-    {
-      root: container,
-      threshold: [0.65],
-    }
+    { threshold: 0.7 }
   );
 
-  async function loadFeed({ reset = false } = {}) {
-    if (isLoadingFeed) return;
-    isLoadingFeed = true;
+  slides.forEach((slide) => {
+    observer.observe(slide);
+    const videoEl = slide.querySelector("video");
+    const fill = slide.querySelector(".progress-fill");
+    const muteBtn = slide.querySelector(".mute-btn");
+    const likeBtn = slide.querySelector(".like-btn");
+    const saveBtn = slide.querySelector(".save-btn");
 
-    if (reset) {
-      if (activeVideoId) {
-        flushWatchInteraction(activeVideoId, "refresh");
-        activeVideoId = null;
-      }
-      container.innerHTML = "";
-      currentOffset = 0;
-    }
-
-    const data = await ScroliAPI.fetchFeed({ limit: 12, offset: currentOffset });
-    const items = normalizeItems(data);
-
-    if (modeBadge) {
-      const isLive = data && data.source !== "fallback_local";
-      modeBadge.textContent = isLive
-        ? "Flux For You • Personnalisé en direct"
-        : "Flux For You • Aperçu local (en attente API)";
-    }
-
-    if (items.length === 0 && container.children.length === 0) {
-      container.innerHTML = `
-        <div style="padding: 32px; text-align: center; color: var(--text-secondary);">
-          Aucune vidéo disponible pour le moment.
-        </div>
-      `;
-      isLoadingFeed = false;
-      return;
-    }
-
-    items.forEach((item) => {
-      const card = buildReelCard(item);
-      container.appendChild(card);
-      observer.observe(card);
+    videoEl.addEventListener("click", () => {
+      if (videoEl.paused) videoEl.play().catch(() => {});
+      else videoEl.pause();
     });
 
-    currentOffset += items.length;
-    isLoadingFeed = false;
-  }
+    videoEl.addEventListener("timeupdate", () => {
+      if (videoEl.duration > 0) {
+        fill.style.width = `${(videoEl.currentTime / videoEl.duration) * 100}%`;
+      }
+    });
 
-  // Chargement incrémental lorsque l'utilisateur approche de la fin du flux
-  container.addEventListener("scroll", () => {
-    const nearBottom = container.scrollTop + container.clientHeight >= container.scrollHeight - 250;
-    if (nearBottom) {
-      loadFeed({ reset: false });
-    }
+    muteBtn.addEventListener("click", () => {
+      isMuted = !isMuted;
+      document.querySelectorAll("video").forEach((v) => (v.muted = isMuted));
+      document.querySelectorAll(".mute-btn").forEach((b) => (b.textContent = isMuted ? "🔇" : "🔊"));
+    });
+
+    likeBtn.addEventListener("click", () => {
+      const id = likeBtn.dataset.id;
+      const countEl = likeBtn.nextElementSibling;
+      let count = parseInt(countEl.textContent, 10) || 0;
+      if (liked.has(id)) {
+        liked.delete(id);
+        likeBtn.classList.remove("liked");
+        countEl.textContent = Math.max(0, count - 1);
+      } else {
+        liked.add(id);
+        likeBtn.classList.add("liked");
+        countEl.textContent = count + 1;
+      }
+      saveState();
+    });
+
+    saveBtn.addEventListener("click", () => {
+      const id = saveBtn.dataset.id;
+      if (favorites.has(id)) {
+        favorites.delete(id);
+        saveBtn.classList.remove("saved");
+      } else {
+        favorites.add(id);
+        saveBtn.classList.add("saved");
+      }
+      saveState();
+    });
   });
-
-  // Pause automatique si l'utilisateur change d'onglet navigateur
-  document.addEventListener("visibilitychange", () => {
-    if (!activeVideoId) return;
-    const st = watchState.get(activeVideoId);
-    if (!st) return;
-
-    if (document.visibilityState !== "visible") {
-      accumulateWatchTime(st);
-      st.lastTickTime = null;
-    } else if (st.isVisible && !st.isPaused) {
-      st.lastTickTime = performance.now();
-    }
-  });
-
-  window.addEventListener("beforeunload", () => {
-    if (activeVideoId) {
-      flushWatchInteraction(activeVideoId, "page_unload");
-    }
-  });
-
-  if (refreshBtn) {
-    refreshBtn.addEventListener("click", () => loadFeed({ reset: true }));
-  }
-
-  loadFeed({ reset: true });
-})();
+});

@@ -3,26 +3,43 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SCROLITOK — Dashboard</title>
+  <title>ScroliTok — Dashboard Évaluation</title>
   <link rel="stylesheet" href="css/style.css" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 </head>
 <body data-page="dashboard">
-  <nav class="nav">
-    <a href="index.html">Accueil</a>
-    <a href="explore.html">Explorer</a>
-    <a href="favorites.html">Favoris</a>
-    <a href="history.html">Historique</a>
-    <a href="dashboard.html" class="active">Dashboard</a>
-    <a href="profile.html">Profil</a>
-  </nav>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div>
+        <div class="brand">
+          <span class="brand-logo">ScroliTok</span>
+          <span class="brand-sub">Scrolli 3la goustek</span>
+        </div>
+        <nav class="nav-links">
+          <a href="index.html">Pour toi</a>
+          <a href="explore.html">Explorer</a>
+          <a href="favorites.html">Favoris</a>
+          <a href="history.html">Historique</a>
+          <a href="dashboard.html" class="active">Dashboard</a>
+          <a href="profile.html">Profil</a>
+        </nav>
+      </div>
+    </aside>
 
-  <main class="container">
-    <h1>Dashboard métriques</h1>
-    <div id="kpi-grid" class="grid"></div>
-  </main>
+    <main class="main-area">
+      <div class="page-container">
+        <div class="page-header">
+          <h1 class="page-title">Évaluation des modèles de recommandation</h1>
+        </div>
+        <div id="kpi-grid" class="kpi-grid"></div>
+        <div class="kpi-card">
+          <canvas id="metrics-chart" height="110"></canvas>
+        </div>
+      </div>
+    </main>
+  </div>
 
   <script src="js/api.js"></script>
-  <script src="js/auth.js"></script>
   <script src="js/dashboard.js"></script>
 </body>
 </html>

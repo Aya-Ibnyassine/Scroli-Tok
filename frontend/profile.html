@@ -3,24 +3,51 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SCROLITOK — Profil</title>
+  <title>ScroliTok — Profil</title>
   <link rel="stylesheet" href="css/style.css" />
 </head>
 <body data-page="profile">
-  <nav class="nav">
-    <a href="index.html">Accueil</a>
-    <a href="explore.html">Explorer</a>
-    <a href="favorites.html">Favoris</a>
-    <a href="history.html">Historique</a>
-    <a href="dashboard.html">Dashboard</a>
-    <a href="profile.html" class="active">Profil</a>
-  </nav>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div>
+        <div class="brand">
+          <span class="brand-logo">ScroliTok</span>
+          <span class="brand-sub">Scrolli 3la goustek</span>
+        </div>
+        <nav class="nav-links">
+          <a href="index.html">Pour toi</a>
+          <a href="explore.html">Explorer</a>
+          <a href="favorites.html">Favoris</a>
+          <a href="history.html">Historique</a>
+          <a href="dashboard.html">Dashboard</a>
+          <a href="profile.html" class="active">Profil</a>
+        </nav>
+      </div>
+    </aside>
 
-  <main class="container">
-    <h1>Mon profil</h1>
-    <section id="profile-info" class="card"></section>
-    <button id="logout-btn" class="btn" type="button">Se déconnecter</button>
-  </main>
+    <main class="main-area">
+      <div class="page-container">
+        <div class="page-header">
+          <h1 class="page-title">Mon profil & préférences</h1>
+          <button type="button" id="logout-btn" class="btn-ghost" style="width:auto;">Déconnexion</button>
+        </div>
+
+        <div class="kpi-card" style="margin-bottom: 1.5rem;">
+          <h2 id="profile-username" style="margin-bottom:0.25rem;">@utilisateur</h2>
+          <p id="profile-email" class="grid-meta"></p>
+        </div>
+
+        <div class="kpi-card">
+          <h3 style="margin-bottom: 0.75rem;">Mes catégories préférées</h3>
+          <div id="profile-categories" class="category-grid"></div>
+          <button type="button" id="save-prefs-btn" class="btn-primary" style="max-width: 260px; margin-top: 1rem;">
+            Enregistrer mes préférences
+          </button>
+          <p id="prefs-msg" class="alert-msg"></p>
+        </div>
+      </div>
+    </main>
+  </div>
 
   <script src="js/api.js"></script>
   <script src="js/auth.js"></script>

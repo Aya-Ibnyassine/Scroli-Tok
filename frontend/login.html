@@ -3,135 +3,64 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Connexion — ScroliTok | Scrolli 3la goustek</title>
+  <title>ScroliTok — Connexion & Inscription</title>
   <link rel="stylesheet" href="css/style.css" />
 </head>
-<body>
-  <div class="app-shell">
-    <aside class="sidebar" aria-label="Navigation principale">
-      <div>
-        <div class="brand-box">
-          <span class="brand-logo">ScroliTok</span>
-          <span class="brand-slogan">Scrolli 3la goustek</span>
-        </div>
+<body class="auth-page">
+  <div class="auth-card">
+    <div class="brand" style="padding: 0;">
+      <span class="brand-logo">ScroliTok</span>
+      <span class="brand-sub">Scrolli 3la goustek</span>
+    </div>
 
-        <nav class="nav-list">
-          <a href="index.html" class="nav-link">
-            <span class="nav-icon">▶</span>
-            <span>For You</span>
-          </a>
-          <a href="explore.html" class="nav-link">
-            <span class="nav-icon">❖</span>
-            <span>Explorer</span>
-          </a>
-          <a href="favorites.html" class="nav-link">
-            <span class="nav-icon">★</span>
-            <span>Favoris</span>
-          </a>
-          <a href="history.html" class="nav-link">
-            <span class="nav-icon">◷</span>
-            <span>Historique</span>
-          </a>
-          <a href="profile.html" class="nav-link">
-            <span class="nav-icon">◉</span>
-            <span>Profil &amp; Préférences</span>
-          </a>
-          <a href="dashboard.html" class="nav-link">
-            <span class="nav-icon">▤</span>
-            <span>Dashboard</span>
-          </a>
-        </nav>
+    <div class="auth-tabs" role="tablist">
+      <button type="button" class="auth-tab active" data-tab="login">Se connecter</button>
+      <button type="button" class="auth-tab" data-tab="register">Créer un compte</button>
+    </div>
+
+    <!-- Formulaire Connexion -->
+    <form id="login-form">
+      <div class="form-group">
+        <label for="login-email">Email ou nom d'utilisateur</label>
+        <input id="login-email" class="input" type="text" placeholder="aya@scrolitok.ma" required />
+      </div>
+      <div class="form-group">
+        <label for="login-password">Mot de passe</label>
+        <input id="login-password" class="input" type="password" placeholder="••••••••" required />
+      </div>
+      <button type="submit" class="btn-primary">Continuer</button>
+    </form>
+
+    <!-- Formulaire Inscription + Catégories -->
+    <form id="register-form" class="hidden">
+      <div class="form-group">
+        <label for="reg-username">Nom d'utilisateur</label>
+        <input id="reg-username" class="input" type="text" placeholder="@aya_data" required />
+      </div>
+      <div class="form-group">
+        <label for="reg-email">Email</label>
+        <input id="reg-email" class="input" type="email" placeholder="aya@scrolitok.ma" required />
+      </div>
+      <div class="form-group">
+        <label for="reg-password">Mot de passe</label>
+        <input id="reg-password" class="input" type="password" placeholder="Minimum 6 caractères" required />
       </div>
 
-      <div class="sidebar-footer">
-        <div id="sidebar-user-status" class="user-pill">Mode invité</div>
-        <div style="display: flex; gap: 8px;">
-          <a href="login.html" id="nav-login-btn" class="btn-secondary" style="flex: 1; text-align: center;">Connexion</a>
-          <a href="register.html" id="nav-register-btn" class="btn-primary" style="flex: 1; text-align: center;">Inscription</a>
-        </div>
-        <button type="button" id="nav-logout-btn" class="btn-secondary" style="display: none;">Déconnexion</button>
+      <div class="form-group">
+        <label>Choisis au moins 3 catégories qui t'intéressent :</label>
+        <div id="category-picker" class="category-grid"></div>
       </div>
-    </aside>
 
-    <main class="main-content">
-      <header class="mobile-header">
-        <div>
-          <span class="brand-logo" style="font-size: 1.2rem;">ScroliTok</span>
-          <span class="brand-slogan" style="margin-left: 6px;">Scrolli 3la goustek</span>
-        </div>
-        <a href="index.html" class="btn-secondary" style="padding: 6px 10px; font-size: 0.78rem;">For You</a>
-      </header>
+      <button type="submit" class="btn-primary">Créer mon compte et lancer mon feed</button>
+    </form>
 
-      <section class="page-container" style="max-width: 480px;">
-        <div class="page-header">
-          <div>
-            <h1 class="page-title">Connexion</h1>
-            <p class="page-subtitle">Retrouve ton flux personnalisé • Scrolli 3la goustek</p>
-          </div>
-        </div>
-
-        <div id="auth-feedback" class="status-banner" style="display: none;"></div>
-
-        <form id="login-form" class="card" style="display: flex; flex-direction: column; gap: 16px;">
-          <div style="display: flex; flex-direction: column; gap: 6px;">
-            <label for="login-email" style="font-size: 0.88rem; font-weight: 600;">Email ou nom d'utilisateur</label>
-            <input
-              type="text"
-              id="login-email"
-              name="identifier"
-              required
-              placeholder="aya@exemple.ma"
-              style="padding: 11px 13px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.14); background: #1b1b22;"
-            />
-          </div>
-
-          <div style="display: flex; flex-direction: column; gap: 6px;">
-            <label for="login-password" style="font-size: 0.88rem; font-weight: 600;">Mot de passe</label>
-            <input
-              type="password"
-              id="login-password"
-              name="password"
-              required
-              placeholder="••••••••"
-              style="padding: 11px 13px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.14); background: #1b1b22;"
-            />
-          </div>
-
-          <button type="submit" class="btn-primary" style="width: 100%; padding: 12px;">Se connecter</button>
-
-          <p style="font-size: 0.86rem; color: var(--text-secondary); text-align: center;">
-            Pas encore de compte ? <a href="register.html" style="color: var(--accent-cyan); font-weight: 600;">Créer un compte</a>
-          </p>
-        </form>
-      </section>
-    </main>
-
-    <nav class="mobile-nav" aria-label="Navigation mobile">
-      <a href="index.html" class="mobile-nav-link">
-        <span>▶</span>
-        <span>For You</span>
-      </a>
-      <a href="explore.html" class="mobile-nav-link">
-        <span>❖</span>
-        <span>Explorer</span>
-      </a>
-      <a href="favorites.html" class="mobile-nav-link">
-        <span>★</span>
-        <span>Favoris</span>
-      </a>
-      <a href="history.html" class="mobile-nav-link">
-        <span>◷</span>
-        <span>Historique</span>
-      </a>
-      <a href="profile.html" class="mobile-nav-link">
-        <span>◉</span>
-        <span>Profil</span>
-      </a>
-    </nav>
+    <p id="auth-message" class="alert-msg"></p>
+    <button type="button" id="guest-btn" class="btn-ghost" style="margin-top: 0.75rem;">
+      Continuer en mode invité
+    </button>
   </div>
 
   <script src="js/api.js"></script>
   <script src="js/auth.js"></script>
-  <script src="js/pages.js"></script>
 </body>
 </html>

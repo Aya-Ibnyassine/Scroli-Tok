@@ -3,29 +3,41 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SCROLITOK — Accueil</title>
+  <title>ScroliTok — Pour toi</title>
   <link rel="stylesheet" href="css/style.css" />
 </head>
 <body data-page="home">
-  <nav class="nav">
-    <a href="index.html" class="active">Accueil</a>
-    <a href="explore.html">Explorer</a>
-    <a href="favorites.html">Favoris</a>
-    <a href="history.html">Historique</a>
-    <a href="dashboard.html">Dashboard</a>
-    <a href="profile.html">Profil</a>
-    <a href="login.html">Connexion</a>
-  </nav>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div>
+        <div class="brand">
+          <span class="brand-logo">ScroliTok</span>
+          <span class="brand-sub">Scrolli 3la goustek</span>
+        </div>
+        <nav class="nav-links">
+          <a href="index.html" class="active">Pour toi</a>
+          <a href="explore.html">Explorer</a>
+          <a href="favorites.html">Favoris</a>
+          <a href="history.html">Historique</a>
+          <a href="dashboard.html">Dashboard</a>
+          <a href="profile.html">Profil</a>
+        </nav>
+      </div>
 
-  <main class="container">
-    <h1>SCROLITOK</h1>
-    <p>Recommandation vidéo courte et suivi d'interactions.</p>
-    <div id="home-feed" class="grid"></div>
-  </main>
+      <div class="sidebar-footer">
+        <a href="login.html" class="btn-ghost" style="display:block;text-align:center;text-decoration:none;">
+          Compte / Connexion
+        </a>
+      </div>
+    </aside>
+
+    <main class="main-area">
+      <div id="feed-viewport" class="feed-viewport"></div>
+    </main>
+  </div>
 
   <script src="js/api.js"></script>
   <script src="js/auth.js"></script>
   <script src="js/feed.js"></script>
-  <script src="js/pages.js"></script>
 </body>
 </html>

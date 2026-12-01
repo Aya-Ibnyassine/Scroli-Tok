@@ -3,27 +3,41 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SCROLITOK — Explorer</title>
+  <title>ScroliTok — Explorer</title>
   <link rel="stylesheet" href="css/style.css" />
 </head>
 <body data-page="explore">
-  <nav class="nav">
-    <a href="index.html">Accueil</a>
-    <a href="explore.html" class="active">Explorer</a>
-    <a href="favorites.html">Favoris</a>
-    <a href="history.html">Historique</a>
-    <a href="dashboard.html">Dashboard</a>
-    <a href="profile.html">Profil</a>
-  </nav>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div>
+        <div class="brand">
+          <span class="brand-logo">ScroliTok</span>
+          <span class="brand-sub">Scrolli 3la goustek</span>
+        </div>
+        <nav class="nav-links">
+          <a href="index.html">Pour toi</a>
+          <a href="explore.html" class="active">Explorer</a>
+          <a href="favorites.html">Favoris</a>
+          <a href="history.html">Historique</a>
+          <a href="dashboard.html">Dashboard</a>
+          <a href="profile.html">Profil</a>
+        </nav>
+      </div>
+    </aside>
 
-  <main class="container">
-    <h1>Explorer les vidéos</h1>
-    <div id="explore-list" class="grid"></div>
-  </main>
+    <main class="main-area">
+      <div class="page-container">
+        <div class="page-header">
+          <h1 class="page-title">Explorer par catégorie</h1>
+        </div>
+        <div id="explore-filters" class="category-grid" style="margin-bottom: 1.5rem;"></div>
+        <div id="explore-grid" class="video-grid"></div>
+      </div>
+    </main>
+  </div>
 
   <script src="js/api.js"></script>
   <script src="js/auth.js"></script>
-  <script src="js/feed.js"></script>
   <script src="js/pages.js"></script>
 </body>
 </html>
