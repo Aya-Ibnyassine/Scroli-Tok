@@ -1,0 +1,30 @@
+# --- CHNO NTIYB ? - Dépendances Python ---
+# Installation : pip install -r requirements.txt
+# Testé avec Python 3.10 - 3.12, sous Linux, macOS et Windows (aucune
+# dépendance ne nécessite de compilateur C/C++ sous Windows).
+
+# --- Data & calcul scientifique ---
+pandas>=2.0.0
+numpy>=1.24.0
+scipy>=1.10.0
+scikit-learn>=1.3.0
+pyarrow>=14.0.0          # lecture/écriture des fichiers .parquet
+
+# --- NLP (imputation des ratings == 0 par analyse de sentiment) ---
+nltk>=3.8.1
+
+# --- Sérialisation des modèles ---
+joblib>=1.3.0
+
+# --- Application web ---
+streamlit>=1.28.0
+
+# --- Notebook d'exploration (EDA) ---
+jupyter>=1.0.0
+matplotlib>=3.7.0
+seaborn>=0.12.0
+
+# --- Optionnel : embeddings sémantiques pour le content-based filtering ---
+# Décommentez la ligne suivante pour activer CONTENT_VECTORIZATION_METHOD="embeddings"
+# dans src/config.py (sinon le système bascule automatiquement sur TF-IDF).
+# sentence-transformers>=2.2.2

@@ -1,0 +1,46 @@
+# --- Données (volumineuses, téléchargées depuis Kaggle, non versionnées) ---
+data/raw/*.csv
+data/processed/*.parquet
+data/processed/*.joblib
+!data/raw/.gitkeep
+!data/processed/.gitkeep
+
+# --- Modèles entraînés (volumineux, régénérés via le pipeline) ---
+models/*.joblib
+!models/.gitkeep
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# --- Environnements virtuels ---
+.venv/
+venv/
+env/
+ENV/
+
+# --- Jupyter ---
+.ipynb_checkpoints/
+
+# --- Streamlit ---
+.streamlit/secrets.toml
+
+# --- Outils / IDE ---
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# --- Logs ---
+*.log
+
+# --- Variables d'environnement ---
+.env
