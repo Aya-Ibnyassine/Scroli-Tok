@@ -4,23 +4,23 @@ from fastapi import FastAPI
 from sqlalchemy import text
 
 from app.database import Base, engine
-
-# Importation nécessaire pour enregistrer les modèles
 from app import models
+
+from app.routes import auth, users
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
 
-    # Création automatique des tables au démarrage
     Base.metadata.create_all(bind=engine)
 
     print("Base de donnees ScroliTok initialisee.")
 
-    yield
+    try:
+        yield
 
-    # Libération des connexions à l'arrêt
-    engine.dispose()
+    finally:
+        engine.dispose()
 
 
 app = FastAPI(
@@ -29,6 +29,11 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan
 )
+
+
+# Intégration des routes
+app.include_router(auth.router)
+app.include_router(users.router)
 
 
 @app.get("/")
