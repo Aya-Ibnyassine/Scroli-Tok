@@ -9,7 +9,12 @@ from sqlalchemy import text
 from app.database import Base, engine
 from app import models
 
-from app.routes import auth, users, videos
+from app.routes import (
+    auth,
+    users,
+    videos,
+    interactions
+)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,13 +43,14 @@ app = FastAPI(
 )
 
 
-# Routes API
+# Intégration des routes
 app.include_router(auth.router)
 app.include_router(users.router)
 app.include_router(videos.router)
+app.include_router(interactions.router)
 
 
-# Accès aux vidéos et miniatures
+# Fichiers multimédias
 app.mount(
     "/assets",
     StaticFiles(directory=str(ASSETS_DIR)),
@@ -66,6 +72,7 @@ def home():
 def health():
 
     with engine.connect() as connection:
+
         connection.execute(text("SELECT 1"))
 
     return {

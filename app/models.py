@@ -191,3 +191,66 @@ class Preference(Base):
     )
 
     user: Mapped["User"] = relationship()
+
+class InteractionEvent(Base):
+
+    __tablename__ = "interaction_events"
+
+    __table_args__ = (
+        CheckConstraint(
+            "watch_time >= 0",
+            name="check_event_watch_time"
+        ),
+        CheckConstraint(
+            "video_duration > 0",
+            name="check_event_video_duration"
+        ),
+        CheckConstraint(
+            "watch_ratio >= 0",
+            name="check_event_watch_ratio"
+        ),
+        CheckConstraint(
+            "event_type IN ('view', 'skip', 'like', "
+            "'unlike', 'favorite', 'unfavorite', 'replay')",
+            name="check_event_type"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(
+        Integer, primary_key=True
+    )
+
+    event_id: Mapped[str] = mapped_column(
+        String(36), unique=True, index=True
+    )
+
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"),
+        index=True
+    )
+
+    video_id: Mapped[int] = mapped_column(
+        ForeignKey("videos.id", ondelete="CASCADE"),
+        index=True
+    )
+
+    event_type: Mapped[str] = mapped_column(
+        String(20)
+    )
+
+    watch_time: Mapped[float] = mapped_column(Float)
+
+    video_duration: Mapped[float] = mapped_column(Float)
+
+    watch_ratio: Mapped[float] = mapped_column(Float)
+
+    timestamp: Mapped[datetime] = mapped_column(
+        DateTime, index=True
+    )
+
+    received_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now()
+    )
+
+    user: Mapped["User"] = relationship()
+    video: Mapped["Video"] = relationship()
