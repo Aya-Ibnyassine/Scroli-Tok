@@ -1,26 +1,15 @@
 from datetime import datetime
 
 from sqlalchemy import (
-    String,
-    Integer,
-    Float,
-    Text,
-    DateTime,
-    ForeignKey,
-    UniqueConstraint,
-    CheckConstraint,
-    JSON,
-    func
+    String, Integer, Float, Text, DateTime,
+    ForeignKey, UniqueConstraint, CheckConstraint,
+    JSON, func
 )
 
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
 
-
-# ==========================================
-# Utilisateurs
-# ==========================================
 
 class User(Base):
 
@@ -29,27 +18,17 @@ class User(Base):
     id: Mapped[int] = mapped_column(
         Integer, primary_key=True
     )
-
     username: Mapped[str] = mapped_column(
         String(50), unique=True, index=True
     )
-
     email: Mapped[str] = mapped_column(
         String(255), unique=True, index=True
     )
-
-    password_hash: Mapped[str] = mapped_column(
-        String(255)
-    )
-
+    password_hash: Mapped[str] = mapped_column(String(255))
     created_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now()
     )
 
-
-# ==========================================
-# Catalogue vidéo
-# ==========================================
 
 class Video(Base):
 
@@ -62,46 +41,40 @@ class Video(Base):
         ),
     )
 
+    # Identifiant interne SQLite
     id: Mapped[int] = mapped_column(
         Integer, primary_key=True
     )
 
-    title: Mapped[str] = mapped_column(
-        String(255)
+    # Identifiant public du catalogue : demo_001
+    video_id: Mapped[str] = mapped_column(
+        String(50), unique=True, index=True
     )
 
+    title: Mapped[str] = mapped_column(String(255))
     description: Mapped[str | None] = mapped_column(
         Text, nullable=True
     )
-
     category: Mapped[str] = mapped_column(
         String(100), index=True
     )
-
     tags: Mapped[list[str]] = mapped_column(
         JSON, default=list
     )
 
-    video_url: Mapped[str] = mapped_column(
-        Text
-    )
-
+    video_url: Mapped[str] = mapped_column(Text)
     thumbnail_url: Mapped[str | None] = mapped_column(
         Text, nullable=True
     )
+    duration_seconds: Mapped[float] = mapped_column(Float)
 
-    duration_seconds: Mapped[float] = mapped_column(
-        Float
-    )
+    source_url: Mapped[str] = mapped_column(Text)
+    license: Mapped[str] = mapped_column(String(255))
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now()
     )
 
-
-# ==========================================
-# Historique de visionnage
-# ==========================================
 
 class WatchHistory(Base):
 
@@ -117,21 +90,15 @@ class WatchHistory(Base):
     id: Mapped[int] = mapped_column(
         Integer, primary_key=True
     )
-
     user_id: Mapped[int] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"),
         index=True
     )
-
     video_id: Mapped[int] = mapped_column(
         ForeignKey("videos.id", ondelete="CASCADE"),
         index=True
     )
-
-    watch_time_seconds: Mapped[float] = mapped_column(
-        Float
-    )
-
+    watch_time_seconds: Mapped[float] = mapped_column(Float)
     watched_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now()
     )
@@ -140,18 +107,13 @@ class WatchHistory(Base):
     video: Mapped["Video"] = relationship()
 
 
-# ==========================================
-# Likes
-# ==========================================
-
 class Like(Base):
 
     __tablename__ = "likes"
 
     __table_args__ = (
         UniqueConstraint(
-            "user_id",
-            "video_id",
+            "user_id", "video_id",
             name="unique_user_like"
         ),
     )
@@ -159,17 +121,14 @@ class Like(Base):
     id: Mapped[int] = mapped_column(
         Integer, primary_key=True
     )
-
     user_id: Mapped[int] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"),
         index=True
     )
-
     video_id: Mapped[int] = mapped_column(
         ForeignKey("videos.id", ondelete="CASCADE"),
         index=True
     )
-
     created_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now()
     )
@@ -177,10 +136,6 @@ class Like(Base):
     user: Mapped["User"] = relationship()
     video: Mapped["Video"] = relationship()
 
-
-# ==========================================
-# Favoris
-# ==========================================
 
 class Favorite(Base):
 
@@ -188,8 +143,7 @@ class Favorite(Base):
 
     __table_args__ = (
         UniqueConstraint(
-            "user_id",
-            "video_id",
+            "user_id", "video_id",
             name="unique_user_favorite"
         ),
     )
@@ -197,17 +151,14 @@ class Favorite(Base):
     id: Mapped[int] = mapped_column(
         Integer, primary_key=True
     )
-
     user_id: Mapped[int] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"),
         index=True
     )
-
     video_id: Mapped[int] = mapped_column(
         ForeignKey("videos.id", ondelete="CASCADE"),
         index=True
     )
-
     created_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now()
     )
@@ -216,18 +167,13 @@ class Favorite(Base):
     video: Mapped["Video"] = relationship()
 
 
-# ==========================================
-# Préférences utilisateurs
-# ==========================================
-
 class Preference(Base):
 
     __tablename__ = "preferences"
 
     __table_args__ = (
         UniqueConstraint(
-            "user_id",
-            "category",
+            "user_id", "category",
             name="unique_user_preference"
         ),
     )
@@ -235,16 +181,11 @@ class Preference(Base):
     id: Mapped[int] = mapped_column(
         Integer, primary_key=True
     )
-
     user_id: Mapped[int] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"),
         index=True
     )
-
-    category: Mapped[str] = mapped_column(
-        String(100)
-    )
-
+    category: Mapped[str] = mapped_column(String(100))
     created_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now()
     )

@@ -1,12 +1,19 @@
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
+
 from sqlalchemy import text
 
 from app.database import Base, engine
 from app import models
 
-from app.routes import auth, users
+from app.routes import auth, users, videos
+
+
+ROOT = Path(__file__).resolve().parents[1]
+ASSETS_DIR = ROOT / "frontend" / "assets"
 
 
 @asynccontextmanager
@@ -31,9 +38,18 @@ app = FastAPI(
 )
 
 
-# Intégration des routes
+# Routes API
 app.include_router(auth.router)
 app.include_router(users.router)
+app.include_router(videos.router)
+
+
+# Accès aux vidéos et miniatures
+app.mount(
+    "/assets",
+    StaticFiles(directory=str(ASSETS_DIR)),
+    name="assets"
+)
 
 
 @app.get("/")

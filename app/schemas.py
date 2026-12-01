@@ -9,7 +9,10 @@ from pydantic import (
 )
 
 
-# Données reçues lors de l'inscription
+# ==========================================
+# Authentification
+# ==========================================
+
 class UserRegister(BaseModel):
 
     username: str = Field(
@@ -31,7 +34,6 @@ class UserRegister(BaseModel):
         return value.lower()
 
 
-# Données reçues lors de la connexion
 class UserLogin(BaseModel):
 
     email: EmailStr
@@ -47,7 +49,6 @@ class UserLogin(BaseModel):
         return value.lower()
 
 
-# Informations publiques d'un utilisateur
 class UserResponse(BaseModel):
 
     id: int
@@ -60,10 +61,48 @@ class UserResponse(BaseModel):
     )
 
 
-# Réponse après connexion
 class TokenResponse(BaseModel):
 
     access_token: str
     token_type: str = "bearer"
     expires_in: int
     user: UserResponse
+
+
+# ==========================================
+# Catalogue vidéo
+# ==========================================
+
+class VideoResponse(BaseModel):
+
+    video_id: str
+    title: str
+    description: str | None
+    category: str
+    tags: list[str]
+
+    duration: float = Field(
+        validation_alias="duration_seconds"
+    )
+
+    video_path: str = Field(
+        validation_alias="video_url"
+    )
+
+    thumbnail_path: str | None = Field(
+        validation_alias="thumbnail_url"
+    )
+
+    source_url: str
+    license: str
+
+    model_config = ConfigDict(
+        from_attributes=True,
+        populate_by_name=True
+    )
+
+
+class FeedVideoResponse(VideoResponse):
+
+    score: float = Field(ge=0, le=1)
+    reason: str
