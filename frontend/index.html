@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SCROLITOK — Accueil</title>
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body data-page="home">
+  <nav class="nav">
+    <a href="index.html" class="active">Accueil</a>
+    <a href="explore.html">Explorer</a>
+    <a href="favorites.html">Favoris</a>
+    <a href="history.html">Historique</a>
+    <a href="dashboard.html">Dashboard</a>
+    <a href="profile.html">Profil</a>
+    <a href="login.html">Connexion</a>
+  </nav>
+
+  <main class="container">
+    <h1>SCROLITOK</h1>
+    <p>Recommandation vidéo courte et suivi d'interactions.</p>
+    <div id="home-feed" class="grid"></div>
+  </main>
+
+  <script src="js/api.js"></script>
+  <script src="js/auth.js"></script>
+  <script src="js/feed.js"></script>
+  <script src="js/pages.js"></script>
+</body>
+</html>
