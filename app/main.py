@@ -13,11 +13,13 @@ from app.routes import (
     auth,
     users,
     videos,
-    interactions
+    interactions,
+    dashboard
 )
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
 ASSETS_DIR = ROOT / "frontend" / "assets"
 
 
@@ -43,11 +45,12 @@ app = FastAPI(
 )
 
 
-# Intégration des routes
+# Intégration des routers
 app.include_router(auth.router)
 app.include_router(users.router)
 app.include_router(videos.router)
 app.include_router(interactions.router)
+app.include_router(dashboard.router)
 
 
 # Fichiers multimédias

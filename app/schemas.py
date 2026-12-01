@@ -198,3 +198,68 @@ class HistoryResponse(BaseModel):
     watch_time: float
     watch_ratio: float
     watched_at: datetime
+
+# ==========================================
+# Dashboard et statistiques
+# ==========================================
+
+class DashboardSummary(BaseModel):
+
+    total_users: int
+    total_videos: int
+    total_interactions: int
+    total_views: int
+    total_skips: int
+    total_replays: int
+    total_likes: int
+    total_favorites: int
+
+    total_watch_time_seconds: float
+    avg_watch_time_seconds: float
+    avg_watch_ratio: float
+
+
+# Statistiques par catégorie
+class CategoryStats(BaseModel):
+
+    category: str
+    views: int
+
+
+# Vidéos populaires
+class PopularVideoStats(BaseModel):
+
+    video_id: str
+    title: str
+    category: str
+    views: int
+
+
+# Statistiques journalières
+class DailyInteractionStats(BaseModel):
+
+    day: str
+
+    interactions: int = 0
+    views: int = 0
+    skips: int = 0
+    likes: int = 0
+    unlikes: int = 0
+    favorites: int = 0
+    unfavorites: int = 0
+
+
+# Réponse complète du dashboard
+class DashboardResponse(BaseModel):
+
+    summary: DashboardSummary
+
+    top_categories: list[CategoryStats]
+
+    top_videos: list[PopularVideoStats]
+
+    daily_interactions: list[DailyInteractionStats]
+
+    period_days: int
+    start_date: str
+    end_date: str
