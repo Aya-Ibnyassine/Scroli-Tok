@@ -1,3 +1,8 @@
+import logging
+
+from datetime import timezone
+from importlib import import_module
+
 from fastapi import (
     APIRouter,
     Depends,
@@ -6,10 +11,16 @@ from fastapi import (
 )
 
 from sqlalchemy import select, or_
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from app.database import get_db
-from app.models import Video, User
+
+from app.models import (
+    Video,
+    User,
+    InteractionEvent,
+    Preference
+)
 
 from app.schemas import (
     VideoResponse,
@@ -17,6 +28,9 @@ from app.schemas import (
 )
 
 from app.security import get_current_user
+
+
+logger = logging.getLogger(__name__)
 
 
 router = APIRouter(
@@ -51,13 +65,11 @@ def explore_videos(
 
     query = select(Video)
 
-    # Filtrage par catégorie
     if category:
         query = query.where(
             Video.category == category
         )
 
-    # Recherche dans le titre et la description
     if search and search.strip():
 
         term = search.strip()
@@ -73,16 +85,13 @@ def explore_videos(
             )
         )
 
-    # Pagination
     query = (
         query.order_by(Video.id)
         .offset(offset)
         .limit(limit)
     )
 
-    videos = db.scalars(query).all()
-
-    return videos
+    return db.scalars(query).all()
 
 
 # ==========================================
@@ -104,13 +113,178 @@ def get_categories(
         .order_by(Video.category)
     )
 
-    categories = db.scalars(query).all()
-
-    return categories
+    return db.scalars(query).all()
 
 
 # ==========================================
-# Feed temporaire
+# Préparer le catalogue
+# ==========================================
+
+def build_catalogue(videos):
+
+    return [
+        VideoResponse.model_validate(
+            video
+        ).model_dump()
+        for video in videos
+    ]
+
+
+# ==========================================
+# Préparer les interactions
+# ==========================================
+
+def build_interactions(
+    db: Session,
+    user_id: int
+):
+
+    query = (
+        select(InteractionEvent)
+        .options(
+            joinedload(InteractionEvent.video)
+        )
+        .where(
+            InteractionEvent.user_id == user_id
+        )
+        .order_by(InteractionEvent.id.asc())
+    )
+
+    events = db.scalars(query).all()
+
+    interactions = []
+
+    for event in events:
+
+        interactions.append({
+
+            "event_id": event.event_id,
+
+            "user_id": event.user_id,
+
+            # Identifiant public de la vidéo
+            "video_id": event.video.video_id,
+
+            "event_type": event.event_type,
+
+            "watch_time": event.watch_time,
+
+            "video_duration": event.video_duration,
+
+            "watch_ratio": event.watch_ratio,
+
+            "timestamp": event.timestamp.replace(
+                tzinfo=timezone.utc
+            ).isoformat()
+        })
+
+    return interactions
+
+
+# ==========================================
+# Préparer les préférences
+# ==========================================
+
+def build_interests(
+    db: Session,
+    user_id: int
+):
+
+    query = (
+        select(Preference.category)
+        .where(
+            Preference.user_id == user_id
+        )
+        .order_by(Preference.category)
+    )
+
+    return list(db.scalars(query).all())
+
+
+# ==========================================
+# Charger le moteur de recommandation
+# ==========================================
+
+def load_recommender():
+
+    try:
+
+        module = import_module("app.recommender")
+
+    except ModuleNotFoundError as exc:
+
+        # Le fichier recommender.py est absent
+        if exc.name == "app.recommender":
+
+            return None
+
+        # Une dépendance du moteur est absente
+        logger.exception(
+            "Dependance du moteur indisponible"
+        )
+
+        raise HTTPException(
+            status_code=503,
+            detail="Moteur de recommandation indisponible"
+        ) from exc
+
+    except Exception as exc:
+
+        logger.exception(
+            "Impossible de charger le moteur"
+        )
+
+        raise HTTPException(
+            status_code=503,
+            detail="Moteur de recommandation indisponible"
+        ) from exc
+
+    recommender = getattr(
+        module,
+        "recommend_feed",
+        None
+    )
+
+    # Le moteur n'est pas encore développé
+    if not callable(recommender):
+
+        return None
+
+    return recommender
+
+
+# ==========================================
+# Feed temporaire de secours
+# ==========================================
+
+def build_fallback_feed(
+    videos,
+    limit: int,
+    offset: int
+):
+
+    selected_videos = videos[
+        offset:offset + limit
+    ]
+
+    return [
+        FeedVideoResponse(
+            **VideoResponse.model_validate(
+                video
+            ).model_dump(),
+
+            score=0.0,
+
+            reason=(
+                "Catalogue temporaire non personnalise"
+            )
+        )
+        for video in selected_videos
+    ]
+
+
+# ==========================================
+# Feed dynamique
 # ==========================================
 
 @router.get(
@@ -124,36 +298,137 @@ def get_feed(
     current_user: User = Depends(get_current_user)
 ):
 
-    # TEMPORAIRE :
-    # Catalogue non personnalisé.
-    # Sera remplacé par app/recommender.py
+    # 1. Récupérer le catalogue complet
+    videos = db.scalars(
+        select(Video).order_by(Video.id)
+    ).all()
 
-    query = (
-        select(Video)
-        .order_by(Video.id)
-        .offset(offset)
-        .limit(limit)
-    )
+    if not videos or offset >= len(videos):
 
-    videos = db.scalars(query).all()
+        return []
 
-    feed = []
+    # 2. Charger le moteur d'Abdelhadi
+    recommender = load_recommender()
 
-    for video in videos:
+    # Moteur pas encore développé
+    if recommender is None:
 
-        video_data = VideoResponse.model_validate(
-            video
-        ).model_dump()
-
-        feed.append(
-            FeedVideoResponse(
-                **video_data,
-                score=0.0,
-                reason="Catalogue temporaire non personnalise"
-            )
+        logger.warning(
+            "Utilisation du feed temporaire"
         )
 
-    return feed
+        return build_fallback_feed(
+            videos,
+            limit,
+            offset
+        )
+
+    # 3. Préparer les données
+    catalogue = build_catalogue(videos)
+
+    interactions = build_interactions(
+        db,
+        current_user.id
+    )
+
+    interests = build_interests(
+        db,
+        current_user.id
+    )
+
+    # Index pour retrouver rapidement une vidéo
+    videos_by_id = {
+        video.video_id: video
+        for video in videos
+    }
+
+    # Nombre de recommandations nécessaires
+    ranking_limit = min(
+        offset + limit,
+        len(videos)
+    )
+
+    # 4. Appeler le moteur
+    try:
+
+        recommendations = recommender(
+            user_id=current_user.id,
+            catalogue=catalogue,
+            interactions=interactions,
+            interests=interests,
+            limit=ranking_limit
+        )
+
+        # Vérifier le résultat du moteur
+        if not isinstance(recommendations, list):
+
+            raise ValueError(
+                "Le moteur doit retourner une liste"
+            )
+
+        if len(recommendations) > ranking_limit:
+
+            raise ValueError(
+                "Le moteur ne respecte pas limit"
+            )
+
+        feed = []
+        seen_ids = set()
+
+        # 5. Enrichir les recommandations
+        for item in recommendations:
+
+            if not isinstance(item, dict):
+
+                raise ValueError(
+                    "Recommandation invalide"
+                )
+
+            video_id = item["video_id"]
+
+            if video_id not in videos_by_id:
+
+                raise ValueError(
+                    "Identifiant absent du catalogue"
+                )
+
+            if video_id in seen_ids:
+
+                raise ValueError(
+                    "Video recommandee en double"
+                )
+
+            seen_ids.add(video_id)
+
+            video = videos_by_id[video_id]
+
+            # Métadonnées complètes
+            video_data = VideoResponse.model_validate(
+                video
+            ).model_dump()
+
+            # Ajout du score et de l'explication
+            response = FeedVideoResponse(
+                **video_data,
+                score=item["score"],
+                reason=item["reason"]
+            )
+
+            feed.append(response)
+
+        # 6. Appliquer la pagination
+        return feed[offset:offset + limit]
+
+    except Exception as exc:
+
+        logger.exception(
+            "Erreur pendant la recommandation"
+        )
+
+        raise HTTPException(
+            status_code=503,
+            detail="Erreur du moteur de recommandation"
+        ) from exc
 
 
 # ==========================================
@@ -177,6 +452,7 @@ def get_video(
     )
 
     if video is None:
+
         raise HTTPException(
             status_code=404,
             detail="Video introuvable"
