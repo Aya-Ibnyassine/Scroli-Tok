@@ -1,0 +1,45 @@
+# ==========================================
+# SCROLITOK - Python 3.11
+# ==========================================
+
+# DATA ENGINEERING - Douae
+numpy==1.26.4
+pandas==2.2.3
+pyarrow==18.1.0
+scipy==1.14.1
+
+# MACHINE LEARNING - Farah / Abdelhadi / Aya
+scikit-learn==1.5.2
+joblib==1.4.2
+torch==2.5.1
+
+# VISUALISATION ET EVALUATION
+matplotlib==3.9.2
+seaborn==0.13.2
+tqdm==4.67.1
+
+# BACKEND - FastAPI
+fastapi==0.115.6
+uvicorn==0.34.0
+pydantic==2.10.4
+pydantic-settings==2.7.1
+python-multipart==0.0.20
+email-validator==2.2.0
+
+# DATABASE
+SQLAlchemy==2.0.36
+
+# AUTHENTIFICATION ET SECURITE
+PyJWT==2.10.1
+pwdlib[argon2]==0.2.1
+python-dotenv==1.0.1
+
+# VIDEO CATALOGUE
+requests==2.32.4
+Pillow==11.3.0
+opencv-python-headless==4.10.0.84
+
+# TESTS
+pytest==8.3.4
+pytest-cov==6.0.0
+httpx==0.28.1
