@@ -1,0 +1,627 @@
+"""
+ScroliTok - Recommendation Tests
+Responsable : Abdelhadi Amiri
+"""
+
+from datetime import datetime, timedelta, timezone
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from src.models.content_based import ContentBasedModel
+from src.models.hybrid import HybridModel
+from app.recommender import recommend_feed
+
+
+# ==========================================
+# 1. DONNEES UNITAIRES DE TEST
+# ==========================================
+
+@pytest.fixture
+def offline_data():
+
+    train = pd.DataFrame({
+        "user_id": [1, 1, 2, 2],
+        "video_id": [10, 11, 20, 21],
+        "score": [1.0, 0.9, 1.0, 0.8],
+    })
+
+    items = pd.DataFrame({
+        "video_id": [10, 11, 12, 20, 21, 22],
+        "categories": [
+            ["football"],
+            ["football"],
+            ["football"],
+            ["cuisine"],
+            ["cuisine"],
+            ["cuisine"],
+        ],
+        "description": [
+            "football match",
+            "football goals",
+            "football training",
+            "pizza recipe",
+            "pasta recipe",
+            "cooking pizza",
+        ],
+    })
+
+    user_ids = np.array([1, 2])
+    video_ids = np.array([10, 11, 12, 20, 21, 22])
+
+    return train, items, user_ids, video_ids
+
+
+@pytest.fixture
+def catalogue():
+
+    return [
+        {
+            "video_id": "demo_001",
+            "category": "football",
+            "tags": "sport|football",
+            "duration": 30,
+        },
+        {
+            "video_id": "demo_002",
+            "category": "football",
+            "tags": "sport|football",
+            "duration": 30,
+        },
+        {
+            "video_id": "demo_003",
+            "category": "cuisine",
+            "tags": "food|pizza",
+            "duration": 30,
+        },
+        {
+            "video_id": "demo_004",
+            "category": "cuisine",
+            "tags": "food|recipe",
+            "duration": 30,
+        },
+        {
+            "video_id": "demo_005",
+            "category": "gaming",
+            "tags": "gaming",
+            "duration": 30,
+        },
+        {
+            "video_id": "demo_006",
+            "category": "comedy",
+            "tags": "humor",
+            "duration": 30,
+        },
+    ]
+
+
+def make_event(video_id, event_type, days=0, **kwargs):
+
+    return {
+        "video_id": video_id,
+        "event_type": event_type,
+        "timestamp": (
+            datetime.now(timezone.utc)
+            - timedelta(days=days)
+        ).isoformat(),
+        **kwargs,
+    }
+
+
+def scores_by_id(feed):
+
+    return {
+        item["video_id"]: item["score"]
+        for item in feed
+    }
+
+
+# ==========================================
+# 2. CONTENT-BASED FILTERING
+# ==========================================
+
+def test_content_based_fit(offline_data):
+
+    model = ContentBasedModel()
+    model.fit(*offline_data)
+
+    assert model.fitted_
+    assert model.item_features_.shape[0] == 6
+    assert model.user_profiles_.shape[0] == 2
+
+
+def test_content_based_personalization(offline_data):
+
+    model = ContentBasedModel()
+    model.fit(*offline_data)
+
+    scores = model.score(1, [12, 22])
+
+    # Football doit etre prefere a la cuisine.
+    assert scores[0] > scores[1]
+
+
+def test_content_based_cold_start(offline_data):
+
+    model = ContentBasedModel()
+    model.fit(*offline_data)
+
+    scores = model.score(999, [10, 20, 22])
+
+    assert len(scores) == 3
+    assert np.all(np.isfinite(scores))
+    assert np.all((scores >= 0) & (scores <= 1))
+
+
+def test_content_based_unknown_video(offline_data):
+
+    model = ContentBasedModel()
+    model.fit(*offline_data)
+
+    scores = model.score(1, [9999])
+
+    assert scores[0] == 0.0
+
+
+def test_content_based_candidate_order(offline_data):
+
+    model = ContentBasedModel()
+    model.fit(*offline_data)
+
+    a = model.score(1, [12, 22])
+    b = model.score(1, [22, 12])
+
+    np.testing.assert_allclose(a, b[::-1])
+
+
+def test_content_based_save_load(offline_data, tmp_path):
+
+    model = ContentBasedModel()
+    model.fit(*offline_data)
+
+    path = tmp_path / "content_based.joblib"
+
+    model.save(path)
+    loaded = ContentBasedModel.load(path)
+
+    np.testing.assert_allclose(
+        model.score(1, [12, 22]),
+        loaded.score(1, [12, 22]),
+    )
+
+
+# ==========================================
+# 3. HYBRID RECOMMENDATION
+# ==========================================
+
+class DummyModel:
+    """Sous-modele deterministe pour tests unitaires."""
+
+    def __init__(self, scores):
+
+        self.scores = scores
+
+    def score(self, user_id, candidate_ids):
+
+        return np.array([
+            self.scores.get(video_id, 0.0)
+            for video_id in candidate_ids
+        ])
+
+
+@pytest.fixture
+def hybrid(offline_data):
+
+    model = HybridModel(
+        models={
+            "model_a": DummyModel({
+                12: 0.0,
+                20: 1.0,
+                22: 0.5,
+            }),
+            "model_b": DummyModel({
+                12: 1.0,
+                20: 0.0,
+                22: 0.5,
+            }),
+        },
+        weights={
+            "model_a": 0.7,
+            "model_b": 0.3,
+        },
+    )
+
+    model.fit(*offline_data)
+
+    return model
+
+
+def test_hybrid_normalization():
+
+    scores = HybridModel._normalize_scores(
+        [10, 20, 30]
+    )
+
+    np.testing.assert_allclose(
+        scores,
+        [0.0, 0.5, 1.0],
+    )
+
+
+def test_hybrid_constant_scores():
+
+    scores = HybridModel._normalize_scores(
+        [5, 5, 5]
+    )
+
+    np.testing.assert_allclose(
+        scores,
+        [0, 0, 0],
+    )
+
+
+def test_hybrid_combination(hybrid):
+
+    scores = hybrid.score(1, [12, 20, 22])
+
+    np.testing.assert_allclose(
+        scores,
+        [0.3, 0.7, 0.5],
+        atol=1e-6,
+    )
+
+
+def test_hybrid_update_weights(hybrid):
+
+    hybrid.set_weights({
+        "model_a": 0.0,
+        "model_b": 1.0,
+    })
+
+    scores = hybrid.score(1, [12, 20, 22])
+
+    np.testing.assert_allclose(
+        scores,
+        [1.0, 0.0, 0.5],
+    )
+
+
+def test_hybrid_invalid_weights(hybrid):
+
+    with pytest.raises(ValueError):
+
+        hybrid.set_weights({
+            "model_a": -1,
+            "model_b": 2,
+        })
+
+
+def test_hybrid_cold_start(hybrid):
+
+    scores = hybrid.score(999, [12, 20, 22])
+
+    assert len(scores) == 3
+    assert np.all(np.isfinite(scores))
+    assert np.all((scores >= 0) & (scores <= 1))
+
+
+def test_hybrid_save_load(hybrid, tmp_path):
+
+    path = tmp_path / "hybrid.joblib"
+
+    hybrid.save(path)
+
+    loaded = HybridModel.load(path)
+
+    np.testing.assert_allclose(
+        hybrid.score(1, [12, 20, 22]),
+        loaded.score(1, [12, 20, 22]),
+    )
+
+
+# ==========================================
+# 4. DYNAMIC RECOMMENDATION ENGINE
+# ==========================================
+
+def test_dynamic_cold_start_interests(catalogue):
+
+    feed = recommend_feed(
+        1, catalogue, [], ["football"], limit=3
+    )
+
+    assert feed[0]["video_id"] in {
+        "demo_001",
+        "demo_002",
+    }
+
+
+def test_dynamic_cold_start_without_interests(catalogue):
+
+    feed = recommend_feed(
+        1, catalogue, [], [], limit=3
+    )
+
+    assert len(feed) == 3
+
+
+def test_dynamic_watch_time(catalogue):
+
+    interactions = [
+        make_event(
+            "demo_001",
+            "view",
+            watch_time=30,
+            video_duration=30,
+        )
+    ]
+
+    feed = recommend_feed(
+        1, catalogue, interactions, [], limit=6
+    )
+
+    scores = scores_by_id(feed)
+
+    assert scores["demo_002"] > scores["demo_003"]
+
+
+def test_dynamic_like(catalogue):
+
+    interactions = [
+        make_event("demo_001", "like")
+    ]
+
+    feed = recommend_feed(
+        1, catalogue, interactions, [], limit=6
+    )
+
+    scores = scores_by_id(feed)
+
+    assert scores["demo_002"] > scores["demo_003"]
+
+
+def test_dynamic_unlike(catalogue):
+
+    interactions = [
+        make_event("demo_001", "like", days=1),
+        make_event("demo_001", "unlike"),
+    ]
+
+    feed = recommend_feed(
+        1, catalogue, interactions, [], limit=6
+    )
+
+    scores = scores_by_id(feed)
+
+    assert scores["demo_002"] == 0.5
+
+
+def test_dynamic_favorite(catalogue):
+
+    interactions = [
+        make_event("demo_003", "favorite")
+    ]
+
+    feed = recommend_feed(
+        1, catalogue, interactions, [], limit=6
+    )
+
+    scores = scores_by_id(feed)
+
+    assert scores["demo_004"] > scores["demo_002"]
+
+
+def test_dynamic_unfavorite(catalogue):
+
+    interactions = [
+        make_event("demo_003", "favorite", days=1),
+        make_event("demo_003", "unfavorite"),
+    ]
+
+    feed = recommend_feed(
+        1, catalogue, interactions, [], limit=6
+    )
+
+    scores = scores_by_id(feed)
+
+    assert scores["demo_004"] == 0.5
+
+
+def test_dynamic_skip(catalogue):
+
+    interactions = [
+        make_event("demo_001", "skip")
+        for _ in range(3)
+    ]
+
+    feed = recommend_feed(
+        1, catalogue, interactions, [], limit=6
+    )
+
+    scores = scores_by_id(feed)
+
+    assert scores["demo_002"] < scores["demo_003"]
+
+
+def test_dynamic_replay(catalogue):
+
+    interactions = [
+        make_event("demo_001", "replay")
+    ]
+
+    feed = recommend_feed(
+        1, catalogue, interactions, [], limit=6
+    )
+
+    scores = scores_by_id(feed)
+
+    assert scores["demo_002"] > scores["demo_003"]
+
+
+def test_dynamic_recency(catalogue):
+
+    interactions = [
+        make_event("demo_001", "like", days=30),
+        make_event("demo_003", "like"),
+    ]
+
+    feed = recommend_feed(
+        1, catalogue, interactions, [], limit=6
+    )
+
+    scores = scores_by_id(feed)
+
+    assert scores["demo_004"] > scores["demo_002"]
+
+
+def test_dynamic_change_of_interests(catalogue):
+
+    interactions = [
+        make_event("demo_003", "favorite"),
+        make_event("demo_003", "like"),
+        make_event("demo_004", "replay"),
+    ]
+
+    feed = recommend_feed(
+        1,
+        catalogue,
+        interactions,
+        ["football"],
+        limit=6,
+    )
+
+    scores = scores_by_id(feed)
+
+    assert scores["demo_004"] > scores["demo_001"]
+
+
+def test_dynamic_recent_video_avoidance(catalogue):
+
+    interactions = [
+        make_event(
+            "demo_001",
+            "view",
+            watch_time=30,
+            video_duration=30,
+        )
+    ]
+
+    feed = recommend_feed(
+        1,
+        catalogue,
+        interactions,
+        ["football"],
+        limit=1,
+    )
+
+    assert feed[0]["video_id"] != "demo_001"
+
+
+def test_dynamic_duplicate_events(catalogue):
+
+    event = make_event(
+        "demo_001",
+        "like",
+        event_id="event-001",
+    )
+
+    first = recommend_feed(
+        1, catalogue, [event], [], limit=6
+    )
+
+    second = recommend_feed(
+        1, catalogue, [event, event], [], limit=6
+    )
+
+    assert first == second
+
+
+def test_dynamic_other_user_interactions(catalogue):
+
+    interactions = [
+        make_event(
+            "demo_001",
+            "like",
+            user_id=999,
+        )
+    ]
+
+    feed = recommend_feed(
+        1, catalogue, interactions, [], limit=6
+    )
+
+    assert all(
+        item["score"] == 0.5
+        for item in feed
+    )
+
+
+def test_dynamic_diversity(catalogue):
+
+    feed = recommend_feed(
+        1, catalogue, [], ["football"], limit=5
+    )
+
+    categories = {
+        video["video_id"]: video["category"]
+        for video in catalogue
+    }
+
+    recommended_categories = {
+        categories[item["video_id"]]
+        for item in feed
+    }
+
+    assert len(recommended_categories) > 1
+
+
+def test_dynamic_no_duplicates(catalogue):
+
+    feed = recommend_feed(
+        1, catalogue, [], [], limit=20
+    )
+
+    ids = [item["video_id"] for item in feed]
+
+    assert len(ids) == len(set(ids))
+
+
+def test_dynamic_output_format(catalogue):
+
+    feed = recommend_feed(
+        1, catalogue, [], [], limit=3
+    )
+
+    for item in feed:
+
+        assert set(item.keys()) == {
+            "video_id",
+            "score",
+            "reason",
+        }
+
+        assert 0 <= item["score"] <= 1
+        assert isinstance(item["reason"], str)
+
+
+def test_dynamic_limit(catalogue):
+
+    feed = recommend_feed(
+        1, catalogue, [], [], limit=2
+    )
+
+    assert len(feed) == 2
+
+
+def test_dynamic_empty_catalogue():
+
+    assert recommend_feed(
+        1, [], [], [], limit=20
+    ) == []
+
+
+def test_dynamic_zero_limit(catalogue):
+
+    assert recommend_feed(
+        1, catalogue, [], [], limit=0
+    ) == []
