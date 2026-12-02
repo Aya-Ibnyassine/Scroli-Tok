@@ -1,13 +1,55 @@
-const FALLBACK_CATEGORIES = [
+const CATALOG_CATEGORIES_31 = [
   "Technology",
   "Cooking",
   "Sport",
+  "Football",
   "Travel",
   "Music",
   "Comedy",
+  "Cinema",
   "Education",
-  "Gaming"
+  "Gaming",
+  "Nature",
+  "Animals",
+  "Fashion",
+  "Beauty",
+  "Fitness",
+  "Health",
+  "Science",
+  "Finance",
+  "Automotive",
+  "Art",
+  "Photography",
+  "Dance",
+  "Books",
+  "DIY",
+  "Parenting",
+  "Home",
+  "News",
+  "Lifestyle",
+  "Animation",
+  "Culture",
+  "History"
 ];
+
+async function fetchCatalogCategories() {
+  try {
+    if (window.ScroliAPI && typeof window.ScroliAPI.getCategories === "function") {
+      const cats = await window.ScroliAPI.getCategories();
+      if (Array.isArray(cats) && cats.length > 0) {
+        window.AVAILABLE_CATEGORIES = cats;
+        return cats;
+      }
+    }
+  } catch {
+    // Repli sur la liste de 31 catégories si l'API n'est pas disponible
+  }
+  window.AVAILABLE_CATEGORIES = CATALOG_CATEGORIES_31;
+  return CATALOG_CATEGORIES_31;
+}
+
+window.CATALOG_CATEGORIES_31 = CATALOG_CATEGORIES_31;
+window.fetchCatalogCategories = fetchCatalogCategories;
 
 document.addEventListener("DOMContentLoaded", async () => {
   const tabs = document.querySelectorAll(".auth-tab");
@@ -16,7 +58,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   const categoryPicker = document.getElementById("category-picker");
   const msgEl = document.getElementById("auth-message");
   const guestBtn = document.getElementById("guest-btn");
-  if (guestBtn) guestBtn.classList.add("hidden"); // Le contrat exige un JWT sur toutes les routes métier
+  if (guestBtn) guestBtn.classList.add("hidden");
 
   const selectedCategories = new Set();
 
@@ -32,9 +74,9 @@ document.addEventListener("DOMContentLoaded", async () => {
     switchTab("register");
   }
 
-  // Charger les catégories réelles du catalogue (ou fallback)
-  let categoriesList = FALLBACK_CATEGORIES;
   if (categoryPicker) {
+    const categoriesList = await fetchCatalogCategories();
+    categoryPicker.innerHTML = "";
     categoriesList.forEach((cat) => {
       const chip = document.createElement("button");
       chip.type = "button";
@@ -65,7 +107,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       sessionStorage.setItem("scrolitok_user", JSON.stringify(data.user));
       window.location.href = "index.html";
     } catch (err) {
-      msgEl.textContent = err.message;
+      if (msgEl) msgEl.textContent = err.message;
     }
   });
 
@@ -77,11 +119,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     const password = document.getElementById("reg-password").value;
 
     if (password.length < 8) {
-      msgEl.textContent = "Le mot de passe doit contenir au moins 8 caractères.";
-      return;
-    }
-    if (selectedCategories.size < 1) {
-      msgEl.textContent = "Choisis au moins une catégorie qui t'intéresse.";
+      if (msgEl) msgEl.textContent = "Le mot de passe doit contenir au moins 8 caractères.";
       return;
     }
 
@@ -91,14 +129,17 @@ document.addEventListener("DOMContentLoaded", async () => {
       window.ScroliAPI.setToken(loginData.access_token);
       sessionStorage.setItem("scrolitok_user", JSON.stringify(loginData.user));
 
-      // Enregistrer les catégories choisies (en ignorant celles absentes du catalogue si besoin)
-      try {
-        await window.ScroliAPI.updateInterests(Array.from(selectedCategories));
-      } catch {}
+      const interests = Array.from(selectedCategories);
+      if (interests.length > 0) {
+        const res = await window.ScroliAPI.updateInterests(interests);
+        sessionStorage.setItem("scrolitok_interests", JSON.stringify(res.interests || interests));
+      } else {
+        sessionStorage.setItem("scrolitok_interests", JSON.stringify([]));
+      }
 
       window.location.href = "index.html";
     } catch (err) {
-      msgEl.textContent = err.message;
+      if (msgEl) msgEl.textContent = err.message;
     }
   });
 });

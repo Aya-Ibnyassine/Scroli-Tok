@@ -21,8 +21,8 @@
     <!-- Formulaire Connexion -->
     <form id="login-form">
       <div class="form-group">
-        <label for="login-email">Email ou nom d'utilisateur</label>
-        <input id="login-email" class="input" type="text" placeholder="aya@scrolitok.ma" required />
+        <label for="login-email">Email</label>
+        <input id="login-email" class="input" type="email" placeholder="aya@scrolitok.ma" required />
       </div>
       <div class="form-group">
         <label for="login-password">Mot de passe</label>
@@ -35,7 +35,7 @@
     <form id="register-form" class="hidden">
       <div class="form-group">
         <label for="reg-username">Nom d'utilisateur</label>
-        <input id="reg-username" class="input" type="text" placeholder="@aya_data" required />
+        <input id="reg-username" class="input" type="text" placeholder="aya_data" required />
       </div>
       <div class="form-group">
         <label for="reg-email">Email</label>
@@ -43,11 +43,11 @@
       </div>
       <div class="form-group">
         <label for="reg-password">Mot de passe</label>
-        <input id="reg-password" class="input" type="password" placeholder="Minimum 6 caractères" required />
+        <input id="reg-password" class="input" type="password" minlength="8" maxlength="128" placeholder="Minimum 8 caractères" required />
       </div>
 
       <div class="form-group">
-        <label>Choisis au moins 3 catégories qui t'intéressent :</label>
+        <label>Choisis les catégories qui t'intéressent :</label>
         <div id="category-picker" class="category-grid"></div>
       </div>
 
@@ -55,9 +55,6 @@
     </form>
 
     <p id="auth-message" class="alert-msg"></p>
-    <button type="button" id="guest-btn" class="btn-ghost" style="margin-top: 0.75rem;">
-      Continuer en mode invité
-    </button>
   </div>
 
   <script src="js/api.js"></script>
