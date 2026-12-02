@@ -129,3 +129,139 @@ def test_failed_save_cleans_staging(snapshot, tmp_path, monkeypatch):
     with pytest.raises(OSError, match="Ecriture impossible"):
         save_snapshot(snapshot, root)
     assert list((root / "generations").iterdir()) == []
+
+
+# Étape 3 : tests de l'orchestration, indépendants des algorithmes de Farah.
+from src.online_pipeline import (
+    MODEL_NAMES, prediction_probe, training_readiness, train_models, train_candidate,
+)
+
+
+class FakeCollaborativeModel:
+    """Double de test, jamais utilisé par la commande d'entraînement réelle."""
+    def fit(self, train, items, user_ids, video_ids):
+        assert train.duplicated(["user_id", "video_id"]).sum() == 0
+        assert (train["score"] == 0).any()  # zéro observé transmis à fit
+        assert video_ids.dtype.kind == "U"
+        assert set(train["user_id"]) <= set(user_ids)
+        self.mean = float(train["score"].mean())
+        self.video_ids = video_ids.copy()
+
+    def score(self, user_id, candidate_ids):
+        return np.full(len(candidate_ids), self.mean, dtype=np.float64)
+
+    def save(self, path):
+        # Format de test simple ; les vrais modèles utilisent leur propre save/load.
+        from pathlib import Path
+        Path(path).write_text(json.dumps({"mean": self.mean}), encoding="utf-8")
+
+    @classmethod
+    def load(cls, path):
+        from pathlib import Path
+        model = cls()
+        model.mean = json.loads(Path(path).read_text(encoding="utf-8"))["mean"]
+        return model
+
+
+class InvalidScoresModel(FakeCollaborativeModel):
+    def score(self, user_id, candidate_ids):
+        return np.full(len(candidate_ids), np.nan)
+
+
+class InvalidShapeModel(FakeCollaborativeModel):
+    def score(self, user_id, candidate_ids):
+        return np.zeros((len(candidate_ids), 1))
+
+
+class BrokenTrainingModel(FakeCollaborativeModel):
+    def fit(self, train, items, user_ids, video_ids):
+        raise RuntimeError("Entraînement simulé en échec")
+
+
+class InvalidReloadModel(FakeCollaborativeModel):
+    @classmethod
+    def load(cls, path):
+        model = super().load(path)
+        model.mean += 0.5
+        return model
+
+
+@pytest.fixture
+def trainable_snapshot(snapshot):
+    # Quatrième couple observé, uniquement dans le fixture de test.
+    row = snapshot.interactions.iloc[[0]].copy()
+    row["user_id"] = 5
+    snapshot.interactions = pd.concat([snapshot.interactions, row], ignore_index=True)
+    return snapshot
+
+
+@pytest.fixture
+def model_classes():
+    return {name: FakeCollaborativeModel for name in MODEL_NAMES}
+
+
+def test_training_insufficient_data(snapshot, tmp_path):
+    result = train_candidate(snapshot, tmp_path / "data", tmp_path / "models")
+    assert result["status"] == "insufficient_data"
+    assert result["observed_pairs"] == 3
+    assert not (tmp_path / "data").exists()
+    assert not (tmp_path / "models").exists()
+
+
+def test_training_readiness(trainable_snapshot):
+    assert training_readiness(trainable_snapshot)["ready"] is True
+    trainable_snapshot.interactions["score"] = 0.0
+    result = training_readiness(trainable_snapshot)
+    assert not result["ready"]
+    assert result["positive_pairs"] == 0
+
+
+def test_train_models_candidate(trainable_snapshot, tmp_path, model_classes):
+    generation_id = "20261202T120000Z-" + uuid4().hex
+    root = tmp_path / "models"
+    root.mkdir()
+    (root / "CURRENT.json").write_text("previous-generation", encoding="utf-8")
+    generation = train_models(trainable_snapshot, generation_id, root, model_classes)
+    assert generation.name == generation_id
+    metadata = json.loads((generation / "metadata.json").read_text(encoding="utf-8"))
+    assert metadata["status"] == "candidate_ready"
+    assert metadata["matrix_shape"] == [3, 3]
+    assert set(metadata["models"]) == set(MODEL_NAMES)
+    for name in MODEL_NAMES:
+        assert (generation / f"{name}.joblib").is_file()
+    assert (root / "CURRENT.json").read_text(encoding="utf-8") == "previous-generation"
+
+
+@pytest.mark.parametrize("bad_model,expected_error", [
+    (BrokenTrainingModel, RuntimeError),
+    (InvalidScoresModel, ValueError),
+    (InvalidShapeModel, ValueError),
+    (InvalidReloadModel, ValueError),
+])
+def test_failed_training_keeps_previous_generation(trainable_snapshot, tmp_path,
+                                                    model_classes, bad_model, expected_error):
+    root = tmp_path / "models"
+    root.mkdir()
+    current = root / "CURRENT.json"
+    current.write_text("previous-generation", encoding="utf-8")
+    model_classes["matrix_factorization"] = bad_model
+    generation_id = "20261202T120000Z-" + uuid4().hex
+    with pytest.raises(expected_error):
+        train_models(trainable_snapshot, generation_id, root, model_classes)
+    assert current.read_text(encoding="utf-8") == "previous-generation"
+    assert list((root / "generations").iterdir()) == []
+
+
+def test_candidate_data_and_model_alignment(trainable_snapshot, tmp_path, model_classes):
+    pytest.importorskip("pyarrow")
+    result = train_candidate(trainable_snapshot, tmp_path / "data", tmp_path / "models", model_classes)
+    from pathlib import Path
+    data_dir = Path(result["data_generation"])
+    models_dir = Path(result["model_generation"])
+    assert data_dir.name == models_dir.name == result["generation_id"]
+    assert result["active"] is False
+    data_meta = json.loads((data_dir / "metadata.json").read_text(encoding="utf-8"))
+    model_meta = json.loads((models_dir / "metadata.json").read_text(encoding="utf-8"))
+    assert model_meta["data_generation_id"] == data_meta["generation_id"]
+    assert model_meta["matrix_shape"] == data_meta["matrix_shape"]
+    assert not (tmp_path / "models" / "CURRENT.json").exists()

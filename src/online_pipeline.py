@@ -1,8 +1,9 @@
-"""ScroliTok — étape 2 : préparation Online et sauvegarde des matrices (sans entraînement)."""
+"""ScroliTok — étape 3 : préparation Online, matrices et entraînement candidat."""
 
 import argparse
 import shutil
 import tempfile
+from time import perf_counter
 from datetime import datetime, timezone
 import json
 import re
@@ -271,20 +272,190 @@ def save_snapshot(snapshot: OnlineSnapshot, data_dir: Path | None = None) -> Pat
     return final_dir
 
 
+MIN_ACTIVE_USERS = 2
+MIN_OBSERVED_VIDEOS = 2
+MIN_OBSERVED_PAIRS = 4
+MODEL_NAMES = ("user_knn", "item_knn", "matrix_factorization")
+
+
+def training_readiness(snapshot: OnlineSnapshot) -> dict:
+    """Seuils absolus de démonstration ; le seuil de nouvelles données viendra ensuite."""
+    matrices = build_matrices(snapshot)
+    train = snapshot.interactions
+    counts = {
+        "active_users": int(train["user_id"].nunique()),
+        "observed_videos": int(train["video_id"].nunique()),
+        "observed_pairs": int(matrices.observed.nnz),
+        "positive_pairs": int(matrices.scores.nnz),
+    }
+    reasons = []
+    for key, minimum in (("active_users", MIN_ACTIVE_USERS),
+                         ("observed_videos", MIN_OBSERVED_VIDEOS),
+                         ("observed_pairs", MIN_OBSERVED_PAIRS),
+                         ("positive_pairs", 1)):
+        if counts[key] < minimum:
+            reasons.append(f"{key}: {counts[key]} < {minimum}")
+    return {**counts, "ready": not reasons, "reasons": reasons}
+
+
+def load_model_classes():
+    """Imports différés : --inspect et --build-matrices restent autonomes."""
+    from src.models.user_knn import UserKNNModel
+    from src.models.item_knn import ItemKNNModel
+    from src.models.matrix_factorization import MatrixFactorizationModel
+    return {
+        "user_knn": UserKNNModel,
+        "item_knn": ItemKNNModel,
+        "matrix_factorization": MatrixFactorizationModel,
+    }
+
+
+def prediction_probe(model, snapshot: OnlineSnapshot) -> list[np.ndarray]:
+    """Contrôle technique borné, pas une mesure de qualité ML."""
+    train = snapshot.interactions
+    # Inclure des items observés, puis quelques items du catalogue sans historique.
+    observed_items = train["video_id"].drop_duplicates().tolist()[:5]
+    candidate_list = list(dict.fromkeys(observed_items + snapshot.video_ids[:5].tolist()))
+    # Vérifier la gestion d'un nouvel item, absent de la génération.
+    known_items = set(snapshot.video_ids.tolist())
+    i = 0
+    while f"demo_{i}" in known_items:
+        i += 1
+    candidate_list.append(f"demo_{i}")
+    candidate_ids = np.asarray(candidate_list, dtype=str)
+    users = train["user_id"].drop_duplicates().tolist()[:2]
+    known_active = set(train["user_id"].tolist())
+    cold_user = next((int(u) for u in snapshot.user_ids if u not in known_active), None)
+    if cold_user is not None:
+        users.append(cold_user)
+    users.append(0)  # ID jamais utilisé par la base SQLite : fallback utilisateur inconnu.
+    outputs = []
+    for uid in users:
+        values = model.score(int(uid), candidate_ids.copy())
+        if not isinstance(values, np.ndarray) or values.shape != (len(candidate_ids),):
+            raise ValueError("score() doit retourner un ndarray 1D aligné sur candidate_ids")
+        if values.dtype.kind not in "iuf" or not np.isfinite(values).all():
+            raise ValueError("score() a retourné des scores non numériques ou non finis")
+        outputs.append(values.astype(np.float64, copy=True))
+    return outputs
+
+
+def train_models(snapshot: OnlineSnapshot, generation_id: str,
+                 models_dir: Path | None = None, model_classes=None) -> Path:
+    """Entraîner/sauvegarder les 3 candidats. Ne modifie JAMAIS CURRENT.json.
+
+    Appeler avec le snapshot et l'identifiant renvoyé par save_snapshot(snapshot).
+    model_classes est un point d'injection pour les tests unitaires uniquement.
+    """
+    if not re.fullmatch(r"\d{8}T\d{6}Z-[0-9a-f]{32}", generation_id):
+        raise ValueError("Identifiant de génération invalide")
+    readiness = training_readiness(snapshot)
+    if not readiness["ready"]:
+        raise ValueError("Données insuffisantes : " + "; ".join(readiness["reasons"]))
+    classes = load_model_classes() if model_classes is None else model_classes
+    if set(classes) != set(MODEL_NAMES):
+        raise ValueError("Les trois modèles collaboratifs sont obligatoires")
+    from threadpoolctl import threadpool_limits
+    root = Path(models_dir) if models_dir is not None else ROOT / "artifacts" / "models" / "online"
+    generations = root / "generations"
+    generations.mkdir(parents=True, exist_ok=True)
+    final_dir = generations / generation_id
+    if final_dir.exists():
+        raise FileExistsError(f"Génération déjà existante : {generation_id}")
+    staging = Path(tempfile.mkdtemp(prefix=".staging-", dir=generations))
+    records = {}
+    try:
+        # Limite les pools BLAS/OpenMP ; pas une garantie absolue de charge CPU.
+        with threadpool_limits(limits=1):
+            for name in MODEL_NAMES:
+                cls = classes[name]
+                print(f"Entraînement : {name}", flush=True)
+                model = cls()
+                started = perf_counter()
+                # Aucune interaction inconnue inventée ; préserver les zéros observés.
+                model.fit(snapshot.interactions.copy(deep=True), snapshot.items.copy(deep=True),
+                          snapshot.user_ids.copy(), snapshot.video_ids.copy())
+                training_seconds = perf_counter() - started
+                before = prediction_probe(model, snapshot)
+                path = staging / f"{name}.joblib"
+                model.save(str(path))
+                if not path.is_file() or path.stat().st_size == 0:
+                    raise RuntimeError(f"Artefact manquant ou vide : {name}")
+                # Seulement les artefacts locaux que ce processus vient de créer.
+                loaded = cls.load(str(path))
+                if not isinstance(loaded, cls):
+                    raise TypeError(f"load() doit restituer une instance de {cls.__name__}")
+                after = prediction_probe(loaded, snapshot)
+                for left, right in zip(before, after):
+                    if not np.allclose(left, right, rtol=1e-6, atol=1e-8):
+                        raise ValueError(f"Scores différents après rechargement : {name}")
+                records[name] = {
+                    "file": path.name, "class": cls.__name__,
+                    "training_seconds": round(training_seconds, 6),
+                    "size_bytes": path.stat().st_size,
+                    "validation": "finite_scores_and_reload_ok",
+                }
+                del model, loaded, before, after
+        metadata = {
+            "schema_version": 1, "generation_id": generation_id,
+            "data_generation_id": generation_id,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "status": "candidate_ready", "training_scope": "online",
+            "matrix_shape": [len(snapshot.user_ids), len(snapshot.video_ids)],
+            "aggregation": snapshot.metadata.get("aggregation", "mean_of_event_scores"),
+            "readiness": readiness, "models": records,
+            "hyperparameter_policy": "model_constructor_defaults",
+        }
+        (staging / "metadata.json").write_text(
+            json.dumps(metadata, indent=2, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8")
+        staging.rename(final_dir)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    return final_dir
+
+
+def train_candidate(snapshot: OnlineSnapshot, data_dir: Path | None = None,
+                    models_dir: Path | None = None, model_classes=None):
+    """Générer données et modèles associés. Pas de publication active à cette étape."""
+    readiness = training_readiness(snapshot)
+    if not readiness["ready"]:
+        return {"status": "insufficient_data", **readiness}
+    classes = load_model_classes() if model_classes is None else model_classes
+    data_generation = save_snapshot(snapshot, data_dir)
+    model_generation = train_models(snapshot, data_generation.name, models_dir, classes)
+    return {
+        "status": "candidate_ready", "generation_id": data_generation.name,
+        "data_generation": str(data_generation), "model_generation": str(model_generation),
+        "active": False,
+    }
+
+
 def main():
-    parser = argparse.ArgumentParser(description="Préparation des données Online ScroliTok")
+    parser = argparse.ArgumentParser(description="Préparation et entraînement Online ScroliTok")
     modes = parser.add_mutually_exclusive_group(required=True)
     modes.add_argument("--inspect", action="store_true", help="Inspecter sans écrire")
     modes.add_argument("--build-matrices", action="store_true", help="Créer une génération de données")
+    modes.add_argument("--train-models", action="store_true", help="Entraîner une génération candidate, sans l'activer")
     parser.add_argument("--db", type=Path, help="Base SQLite alternative, pour les tests")
+    parser.add_argument("--data-dir", type=Path, help="Dossier de sortie des données")
+    parser.add_argument("--models-dir", type=Path, help="Dossier de sortie des modèles")
     args = parser.parse_args()
+    if args.db is not None and not args.inspect and args.data_dir is None:
+        parser.error("Avec --db et une écriture, fournir --data-dir pour isoler les données")
+    if args.db is not None and args.train_models and args.models_dir is None:
+        parser.error("Avec --db et --train-models, fournir --models-dir pour isoler les modèles")
     snapshot = build_snapshot(args.db if args.db is not None else database_path())
     if args.inspect:
-        print(json.dumps(snapshot.metadata, indent=2, ensure_ascii=False))
-    else:
-        generation = save_snapshot(snapshot)
+        print(json.dumps({**snapshot.metadata, "training_readiness": training_readiness(snapshot)},
+                         indent=2, ensure_ascii=False))
+    elif args.build_matrices:
+        generation = save_snapshot(snapshot, args.data_dir)
         print(f"Generation de donnees creee : {generation}")
         print((generation / "metadata.json").read_text(encoding="utf-8"))
+    else:
+        print(json.dumps(train_candidate(snapshot, args.data_dir, args.models_dir),
+                         indent=2, ensure_ascii=False))
 
 
 if __name__ == "__main__":
