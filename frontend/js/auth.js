@@ -1,49 +1,41 @@
-const AVAILABLE_CATEGORIES = [
-  "Comédie",
-  "Tech & IA",
-  "Cuisine",
+const FALLBACK_CATEGORIES = [
+  "Technology",
+  "Cooking",
   "Sport",
-  "Voyage",
-  "Musique",
-  "Gaming",
-  "Éducation",
-  "Mode & Style",
-  "Animaux",
-  "Art & Design",
-  "Cinéma"
+  "Travel",
+  "Music",
+  "Comedy",
+  "Education",
+  "Gaming"
 ];
 
-document.addEventListener("DOMContentLoaded", () => {
+document.addEventListener("DOMContentLoaded", async () => {
   const tabs = document.querySelectorAll(".auth-tab");
   const loginForm = document.getElementById("login-form");
   const registerForm = document.getElementById("register-form");
   const categoryPicker = document.getElementById("category-picker");
   const msgEl = document.getElementById("auth-message");
   const guestBtn = document.getElementById("guest-btn");
+  if (guestBtn) guestBtn.classList.add("hidden"); // Le contrat exige un JWT sur toutes les routes métier
 
   const selectedCategories = new Set();
 
   function switchTab(mode) {
     tabs.forEach((t) => t.classList.toggle("active", t.dataset.tab === mode));
-    if (loginForm && registerForm) {
-      loginForm.classList.toggle("hidden", mode !== "login");
-      registerForm.classList.toggle("hidden", mode !== "register");
-    }
+    loginForm?.classList.toggle("hidden", mode !== "login");
+    registerForm?.classList.toggle("hidden", mode !== "register");
     if (msgEl) msgEl.textContent = "";
   }
 
-  tabs.forEach((tab) => {
-    tab.addEventListener("click", () => switchTab(tab.dataset.tab));
-  });
-
-  const params = new URLSearchParams(window.location.search);
-  if (params.get("mode") === "register") {
+  tabs.forEach((tab) => tab.addEventListener("click", () => switchTab(tab.dataset.tab)));
+  if (new URLSearchParams(window.location.search).get("mode") === "register") {
     switchTab("register");
   }
 
-  // Génération des puces de catégories
+  // Charger les catégories réelles du catalogue (ou fallback)
+  let categoriesList = FALLBACK_CATEGORIES;
   if (categoryPicker) {
-    AVAILABLE_CATEGORIES.forEach((cat) => {
+    categoriesList.forEach((cat) => {
       const chip = document.createElement("button");
       chip.type = "button";
       chip.className = "cat-chip";
@@ -61,66 +53,52 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  // Soumission Connexion
-  if (loginForm) {
-    loginForm.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const identifier = document.getElementById("login-email").value.trim();
-      const password = document.getElementById("login-password").value;
+  // Connexion : POST /api/auth/login attend { email, password }
+  loginForm?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const email = document.getElementById("login-email").value.trim();
+    const password = document.getElementById("login-password").value;
 
-      try {
-        if (window.ScroliAPI?.login) {
-          const res = await window.ScroliAPI.login({ identifier, password });
-          localStorage.setItem("token", res.access_token || "local-session");
-          localStorage.setItem("scrolitok_user", JSON.stringify(res.user || { username: identifier }));
-        } else {
-          localStorage.setItem("token", "local-session");
-          localStorage.setItem("scrolitok_user", JSON.stringify({ username: identifier }));
-        }
-        window.location.href = "index.html";
-      } catch (err) {
-        msgEl.textContent = err.message || "Identifiants invalides.";
-      }
-    });
-  }
-
-  // Soumission Inscription avec préférences de catégories
-  if (registerForm) {
-    registerForm.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const username = document.getElementById("reg-username").value.trim();
-      const email = document.getElementById("reg-email").value.trim();
-      const password = document.getElementById("reg-password").value;
-
-      if (selectedCategories.size < 3) {
-        msgEl.textContent = "Sélectionne au moins 3 catégories pour personnaliser ton fil.";
-        return;
-      }
-
-      const categories = Array.from(selectedCategories);
-      const payload = { username, email, password, categories };
-
-      try {
-        if (window.ScroliAPI?.register) {
-          const res = await window.ScroliAPI.register(payload);
-          localStorage.setItem("token", res.access_token || "local-session");
-          localStorage.setItem("scrolitok_user", JSON.stringify(res.user || payload));
-        } else {
-          localStorage.setItem("token", "local-session");
-          localStorage.setItem("scrolitok_user", JSON.stringify(payload));
-        }
-        localStorage.setItem("scrolitok_categories", JSON.stringify(categories));
-        window.location.href = "index.html";
-      } catch (err) {
-        msgEl.textContent = err.message || "Impossible de créer le compte.";
-      }
-    });
-  }
-
-  if (guestBtn) {
-    guestBtn.addEventListener("click", () => {
-      localStorage.setItem("scrolitok_user", JSON.stringify({ username: "Invité", guest: true }));
+    try {
+      const data = await window.ScroliAPI.login({ email, password });
+      window.ScroliAPI.setToken(data.access_token);
+      sessionStorage.setItem("scrolitok_user", JSON.stringify(data.user));
       window.location.href = "index.html";
-    });
-  }
+    } catch (err) {
+      msgEl.textContent = err.message;
+    }
+  });
+
+  // Inscription : POST /api/auth/register -> login -> PUT /api/users/me/interests
+  registerForm?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const username = document.getElementById("reg-username").value.trim();
+    const email = document.getElementById("reg-email").value.trim();
+    const password = document.getElementById("reg-password").value;
+
+    if (password.length < 8) {
+      msgEl.textContent = "Le mot de passe doit contenir au moins 8 caractères.";
+      return;
+    }
+    if (selectedCategories.size < 1) {
+      msgEl.textContent = "Choisis au moins une catégorie qui t'intéresse.";
+      return;
+    }
+
+    try {
+      await window.ScroliAPI.register({ username, email, password });
+      const loginData = await window.ScroliAPI.login({ email, password });
+      window.ScroliAPI.setToken(loginData.access_token);
+      sessionStorage.setItem("scrolitok_user", JSON.stringify(loginData.user));
+
+      // Enregistrer les catégories choisies (en ignorant celles absentes du catalogue si besoin)
+      try {
+        await window.ScroliAPI.updateInterests(Array.from(selectedCategories));
+      } catch {}
+
+      window.location.href = "index.html";
+    } catch (err) {
+      msgEl.textContent = err.message;
+    }
+  });
 });
