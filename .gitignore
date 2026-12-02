@@ -56,3 +56,7 @@ frontend/assets/thumbnails/*
 # Windows
 Thumbs.db
 Desktop.ini
+
+# Online recommendation pipeline
+data/online/
+artifacts/models/online/
