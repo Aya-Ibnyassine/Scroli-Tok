@@ -1,28 +1,30 @@
-"""ScroliTok — étape 4 : préparation, entraînement et publication atomique Online."""
+"""ScroliTok — préparation, entraînement et publication atomique Online."""
 
 import argparse
 import hashlib
-import shutil
-import tempfile
-from time import perf_counter
-from datetime import datetime, timezone
+import inspect
 import json
+import os
 import re
+import shutil
 import sqlite3
+import tempfile
 from contextlib import closing
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
+from time import perf_counter
 from uuid import UUID, uuid4
 
 import numpy as np
 import pandas as pd
-from scipy.sparse import csr_matrix, save_npz, load_npz
 from dotenv import load_dotenv
+from scipy.sparse import csr_matrix, load_npz, save_npz
 from sqlalchemy.engine import make_url
-import os
 
 ROOT = Path(__file__).resolve().parents[1]
 WATCH_EVENTS = ("view", "skip", "replay")
+ONLINE_CONFIG_PATH = ROOT / "artifacts" / "config" / "recommendation_config.json"
 
 
 @dataclass
@@ -226,7 +228,7 @@ def build_matrices(snapshot: OnlineSnapshot) -> OnlineMatrices:
 def save_snapshot(snapshot: OnlineSnapshot, data_dir: Path | None = None) -> Path:
     """Sauvegarder un snapshot complet, sans publier de modèle actif.
 
-    La génération est immuable après écriture. Le futur pipeline d'entraînement
+    La génération est immuable après écriture. Le pipeline d'entraînement
     publiera CURRENT.json uniquement après validation de tous les modèles.
     """
     matrices = build_matrices(snapshot)
@@ -342,6 +344,80 @@ def check_retrain_needed(
     }
 
 
+def load_online_model_params(
+    config_path: Path | None = None,
+) -> tuple[dict[str, dict], dict]:
+    """Charge les hyperparamètres validés depuis recommendation_config.json.
+
+    Retourne des dictionnaires vides (constructeurs par défaut) si le fichier
+    est absent, encore en brouillon (ready_for_online=false) ou non autorisé.
+    """
+    default_params = {name: {} for name in MODEL_NAMES}
+    path = Path(config_path) if config_path is not None else ONLINE_CONFIG_PATH
+
+    if not path.is_file():
+        return default_params, {
+            "hyperparameter_policy": "model_constructor_defaults",
+            "config_status": "not_found",
+        }
+
+    cfg = read_metadata(path)
+    policy = cfg.get("online_policy") or {}
+    forbidden_offline_reuse = any(
+        policy.get(flag) is True
+        for flag in (
+            "reuse_offline_user_ids",
+            "reuse_offline_video_ids",
+            "reuse_offline_matrices",
+            "reuse_offline_latent_factors",
+        )
+    )
+    if forbidden_offline_reuse:
+        raise ValueError("Configuration rejetée : réutilisation d'artefacts KuaiRec interdite")
+
+    if cfg.get("ready_for_online") is not True or policy.get("reuse_offline_parameters") is not True:
+        return default_params, {
+            "hyperparameter_policy": "model_constructor_defaults",
+            "config_status": "not_ready",
+        }
+
+    models_cfg = cfg.get("models") or {}
+    extracted: dict[str, dict] = {}
+    for name in MODEL_NAMES:
+        entry = models_cfg.get(name) or {}
+        params = entry.get("parameters")
+        if entry.get("evaluated") is True and isinstance(params, dict):
+            extracted[name] = dict(params)
+        else:
+            extracted[name] = {}
+
+    return extracted, {
+        "hyperparameter_policy": "offline_config",
+        "config_status": "applied",
+        "config_sha256": sha256_file(path),
+    }
+
+
+def _filter_init_params(cls, raw_params: dict) -> dict:
+    """Ne conserve que les arguments acceptés par cls.__init__."""
+    if not raw_params:
+        return {}
+    sig = inspect.signature(cls.__init__)
+    accepts_kwargs = any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+    )
+    if accepts_kwargs:
+        return dict(raw_params)
+    valid_names = {
+        name for name, p in sig.parameters.items()
+        if name != "self" and p.kind in (
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.KEYWORD_ONLY,
+        )
+    }
+    return {k: v for k, v in raw_params.items() if k in valid_names}
+
+
 def load_model_classes():
     """Imports différés : --inspect et --build-matrices restent autonomes."""
     from src.models.user_knn import UserKNNModel
@@ -384,7 +460,8 @@ def prediction_probe(model, snapshot: OnlineSnapshot) -> list[np.ndarray]:
 
 def train_models(snapshot: OnlineSnapshot, generation_id: str,
                  models_dir: Path | None = None, model_classes=None, *,
-                 data_generation: Path | None = None) -> Path:
+                 data_generation: Path | None = None,
+                 config_path: Path | None = None) -> Path:
     """Entraîner/sauvegarder les 3 candidats. Ne modifie JAMAIS CURRENT.json."""
     if not re.fullmatch(r"\d{8}T\d{6}Z-[0-9a-f]{32}", generation_id):
         raise ValueError("Identifiant de génération invalide")
@@ -394,6 +471,7 @@ def train_models(snapshot: OnlineSnapshot, generation_id: str,
     classes = load_model_classes() if model_classes is None else model_classes
     if set(classes) != set(MODEL_NAMES):
         raise ValueError("Les trois modèles collaboratifs sont obligatoires")
+    model_params_map, config_info = load_online_model_params(config_path)
     data_files = None
     if data_generation is not None:
         data_generation = Path(data_generation)
@@ -413,8 +491,9 @@ def train_models(snapshot: OnlineSnapshot, generation_id: str,
         with threadpool_limits(limits=1):
             for name in MODEL_NAMES:
                 cls = classes[name]
+                applied_params = _filter_init_params(cls, model_params_map.get(name, {}))
                 print(f"Entraînement : {name}", flush=True)
-                model = cls()
+                model = cls(**applied_params)
                 started = perf_counter()
                 model.fit(snapshot.interactions.copy(deep=True), snapshot.items.copy(deep=True),
                           snapshot.user_ids.copy(), snapshot.video_ids.copy())
@@ -433,6 +512,7 @@ def train_models(snapshot: OnlineSnapshot, generation_id: str,
                         raise ValueError(f"Scores différents après rechargement : {name}")
                 records[name] = {
                     "file": path.name, "class": cls.__name__,
+                    "parameters": applied_params,
                     "training_seconds": round(training_seconds, 6),
                     "size_bytes": path.stat().st_size,
                     "validation": "finite_scores_and_reload_ok",
@@ -446,7 +526,8 @@ def train_models(snapshot: OnlineSnapshot, generation_id: str,
             "matrix_shape": [len(snapshot.user_ids), len(snapshot.video_ids)],
             "aggregation": snapshot.metadata.get("aggregation", "mean_of_event_scores"),
             "readiness": readiness, "models": records,
-            "hyperparameter_policy": "model_constructor_defaults",
+            "hyperparameter_policy": config_info["hyperparameter_policy"],
+            "config_info": config_info,
         }
         if data_files is not None:
             verify_manifest(data_generation, data_files, DATA_FILES)
@@ -462,7 +543,8 @@ def train_models(snapshot: OnlineSnapshot, generation_id: str,
 
 
 def train_candidate(snapshot: OnlineSnapshot, data_dir: Path | None = None,
-                    models_dir: Path | None = None, model_classes=None):
+                    models_dir: Path | None = None, model_classes=None, *,
+                    config_path: Path | None = None):
     """Générer données et modèles associés. Pas de publication active à cette étape."""
     readiness = training_readiness(snapshot)
     if not readiness["ready"]:
@@ -470,7 +552,8 @@ def train_candidate(snapshot: OnlineSnapshot, data_dir: Path | None = None,
     classes = load_model_classes() if model_classes is None else model_classes
     data_generation = save_snapshot(snapshot, data_dir)
     model_generation = train_models(snapshot, data_generation.name, models_dir, classes,
-                                    data_generation=data_generation)
+                                    data_generation=data_generation,
+                                    config_path=config_path)
     return {
         "status": "candidate_ready", "generation_id": data_generation.name,
         "data_generation": str(data_generation), "model_generation": str(model_generation),
@@ -632,8 +715,10 @@ def current_status(data_dir=None, models_dir=None) -> dict:
     return {**pointer, "status": "active", "integrity": "verified"}
 
 
-def train_and_publish(snapshot: OnlineSnapshot, data_dir=None, models_dir=None, model_classes=None):
-    result = train_candidate(snapshot, data_dir, models_dir, model_classes)
+def train_and_publish(snapshot: OnlineSnapshot, data_dir=None, models_dir=None, model_classes=None, *,
+                      config_path: Path | None = None):
+    result = train_candidate(snapshot, data_dir, models_dir, model_classes,
+                             config_path=config_path)
     if result["status"] != "candidate_ready":
         return result
     pointer = publish_generation(result["generation_id"], data_dir, models_dir)
@@ -651,6 +736,7 @@ def main():
     parser.add_argument("--db", type=Path, help="Base SQLite alternative, pour les tests")
     parser.add_argument("--data-dir", type=Path, help="Dossier de sortie des données")
     parser.add_argument("--models-dir", type=Path, help="Dossier de sortie des modèles")
+    parser.add_argument("--config", type=Path, help="Fichier recommendation_config.json alternatif")
     args = parser.parse_args()
     if args.status:
         print(json.dumps(current_status(args.data_dir, args.models_dir), indent=2, ensure_ascii=False))
@@ -668,10 +754,12 @@ def main():
         print(f"Generation de donnees creee : {generation}")
         print((generation / "metadata.json").read_text(encoding="utf-8"))
     elif args.train_publish:
-        print(json.dumps(train_and_publish(snapshot, args.data_dir, args.models_dir),
+        print(json.dumps(train_and_publish(snapshot, args.data_dir, args.models_dir,
+                                           config_path=args.config),
                          indent=2, ensure_ascii=False))
     else:
-        print(json.dumps(train_candidate(snapshot, args.data_dir, args.models_dir),
+        print(json.dumps(train_candidate(snapshot, args.data_dir, args.models_dir,
+                                         config_path=args.config),
                          indent=2, ensure_ascii=False))
 
 
