@@ -3,14 +3,20 @@ ScroliTok - Dynamic Recommendation Engine
 Responsable : Abdelhadi Amiri
 
 Moteur de recommandation du catalogue reel.
-Independant des identifiants et interactions KuaiRec.
+Reutilisation methodologique de KuaiRec : TF-IDF, cosinus,
+normalisation du watch ratio. Identifiants et donnees independants.
 """
 
 import hashlib
 import math
 
 from collections import defaultdict
+from collections.abc import Mapping
 from datetime import datetime, timezone
+from functools import lru_cache
+
+import numpy as np
+from sklearn.feature_extraction.text import TfidfVectorizer
 
 
 # ==========================================
@@ -25,6 +31,22 @@ RECENT_VIDEO_MINUTES = 30
 
 CATEGORY_WEIGHT = 0.30
 TAG_WEIGHT = 0.15
+
+# Parametres initiaux, a valider sur les donnees Online.
+CONTENT_BLEND = 0.30
+CONTENT_CONFIDENCE = 3.0
+CONTENT_MAX_FEATURES = 4096
+
+# Hybrid Online: valeurs initiales, non optimisees sur KuaiRec.
+# Aucun modele collaboratif n'est reimplemente ici.
+ONLINE_CF_MAX_WEIGHT = 0.35
+ONLINE_CF_MIN_HISTORY = 3
+ONLINE_CF_FULL_HISTORY = 10
+ONLINE_CF_MODEL_WEIGHTS = {
+    "user_knn": 1.0,
+    "item_knn": 1.0,
+    "matrix_factorization": 1.0,
+}
 
 EVENT_WEIGHTS = {
     "skip": -1.5,
@@ -144,7 +166,7 @@ def _watch_weight(interaction, video):
     if duration <= 0:
 
         duration = _safe_float(
-            video.get("duration")
+            video.get("duration_seconds", video.get("duration"))
         )
 
     if duration > 0 and watch_time >= 0:
@@ -161,19 +183,12 @@ def _watch_weight(interaction, video):
     if watch_ratio < 0:
         return 0.0
 
-    if watch_ratio < 0.20:
-        return -1.0
+    # Meme normalisation que dans le pipeline KuaiRec.
+    normalized_score = watch_ratio / (1.0 + watch_ratio)
 
-    if watch_ratio < 0.50:
-        return 0.2
-
-    if watch_ratio < 0.80:
-        return 1.0
-
-    if watch_ratio < 1.0:
-        return 2.0
-
-    return 3.0
+    # Conversion en signal comportemental signe.
+    # Ce coefficient Online est heuristique, pas optimise sur KuaiRec.
+    return 6.0 * normalized_score - 1.0
 
 
 # ==========================================
@@ -292,6 +307,7 @@ def _update_preferences(
     weight,
     category_preferences,
     tag_preferences,
+    content_score=0.0,
 ):
 
     category = video["category"]
@@ -328,6 +344,7 @@ def _build_user_profile(
 
     exposure = defaultdict(float)
     last_seen = {}
+    item_preferences = defaultdict(float)
 
     like_states = {}
     favorite_states = {}
@@ -400,6 +417,8 @@ def _build_user_profile(
             RECENCY_HALF_LIFE,
         )
 
+        item_preferences[video_id] += weight * decay
+
         _update_preferences(
             video,
             weight * decay,
@@ -434,6 +453,8 @@ def _build_user_profile(
             )
         )
 
+        item_preferences[video_id] += weight
+
         _update_preferences(
             videos[video_id],
             weight,
@@ -456,6 +477,8 @@ def _build_user_profile(
             )
         )
 
+        item_preferences[video_id] += weight
+
         _update_preferences(
             videos[video_id],
             weight,
@@ -468,7 +491,78 @@ def _build_user_profile(
         tag_preferences,
         exposure,
         last_seen,
+        item_preferences,
     )
+
+
+# ==========================================
+# CONTENT-BASED ONLINE : TF-IDF + COSINUS
+# ==========================================
+
+@lru_cache(maxsize=4)
+def _fit_catalogue_vectors(signature):
+    """Cache des vecteurs publics du catalogue, jamais des profils users."""
+    documents = [text for _, text in signature]
+    if not any(documents):
+        return None
+
+    vectorizer = TfidfVectorizer(
+        analyzer="char",
+        ngram_range=(1, 3),
+        max_features=CONTENT_MAX_FEATURES,
+        sublinear_tf=True,
+        norm="l2",
+        dtype=np.float32,
+    )
+    return vectorizer.fit_transform(documents).tocsr()
+
+
+def _content_scores(videos, item_preferences):
+    """Affinite cosinus signee, attenuee si peu de preuves recentes."""
+    signature = tuple(
+        (
+            video_id,
+            " ".join(filter(None, (
+                _normalize_text(video.get("title")),
+                _normalize_text(video.get("description")),
+                video["category"],
+                " ".join(video["tags"]),
+            ))),
+        )
+        for video_id, video in sorted(videos.items())
+    )
+    if not signature:
+        return {}
+
+    weights = np.array([
+        item_preferences.get(video_id, 0.0)
+        for video_id, _ in signature
+    ], dtype=np.float64)
+
+    if not np.any(weights):
+        return {}
+
+    matrix = _fit_catalogue_vectors(signature)
+    if matrix is None:
+        return {}
+
+    # Somme des vecteurs ponderee par les signaux reels et leur recence.
+    profile = np.asarray(matrix.T @ weights).ravel()
+    norm = float(np.linalg.norm(profile))
+    if norm <= 1e-12:
+        return {}
+
+    # Les vecteurs items sont deja normalises L2 par TF-IDF.
+    # La confiance conserve l'effet de la recence meme avec un seul item.
+    cosine = np.asarray(matrix @ (profile / norm)).ravel()
+    confidence = norm / (norm + CONTENT_CONFIDENCE)
+    scores = np.clip(cosine * confidence, -1.0, 1.0)
+
+    return {
+        video_id: float(score)
+        for (video_id, _), score in zip(signature, scores)
+        if score != 0.0
+    }
 
 
 # ==========================================
@@ -480,6 +574,7 @@ def _score_video(
     category_preferences,
     tag_preferences,
     exposure,
+    content_score=None,
 ):
 
     video_id = video["video_id"]
@@ -527,12 +622,18 @@ def _score_video(
     # D. Score final
     # --------------------------------------
 
-    score = (
-        0.50
-        + CATEGORY_WEIGHT * category_score
+    affinity = (
+        CATEGORY_WEIGHT * category_score
         + TAG_WEIGHT * tag_score
-        - repetition_penalty
     )
+
+    if content_score is not None:
+        affinity = (
+            (1.0 - CONTENT_BLEND) * affinity
+            + CONTENT_BLEND * (CATEGORY_WEIGHT + TAG_WEIGHT) * content_score
+        )
+
+    score = 0.50 + affinity - repetition_penalty
 
     return max(0.0, min(1.0, score))
 
@@ -545,6 +646,7 @@ def _recommendation_reason(
     video,
     category_preferences,
     tag_preferences,
+    content_score=0.0,
 ):
 
     category = video["category"]
@@ -565,6 +667,9 @@ def _recommendation_reason(
             "Similaire aux contenus apprecies : "
             + ", ".join(matching_tags[:3])
         )
+
+    if content_score > 0.05:
+        return "Similaire au contenu des videos appreciees"
 
     if not category_preferences and not tag_preferences:
 
@@ -683,6 +788,61 @@ def _rerank(candidates, limit):
 
 
 # ==========================================
+# HYBRID ONLINE : COMBINAISON DES MODELES DE FARAH
+# ==========================================
+
+def _combine_collaborative_scores(videos, collaborative_scores):
+    """Fusionne les predictions Online valides, par video publique.
+
+    Le fournisseur des predictions doit omettre les videos pour lesquelles
+    il ne dispose pas de signal collaboratif fiable. Un zero observe est
+    accepte; une prediction absente n'est pas remplacee par un zero.
+    Les scores sont normalises sur les candidats du catalogue courant.
+    """
+    if not isinstance(collaborative_scores, Mapping):
+        return {}
+
+    sums = defaultdict(float)
+    totals = defaultdict(float)
+
+    for model_name, model_weight in ONLINE_CF_MODEL_WEIGHTS.items():
+        predictions = collaborative_scores.get(model_name)
+        if model_weight <= 0 or not isinstance(predictions, Mapping):
+            continue
+
+        valid = {}
+        for video_id, value in predictions.items():
+            if video_id not in videos:
+                continue
+            score = _safe_float(value, default=float("nan"))
+            if math.isfinite(score):
+                valid[video_id] = score
+
+        if len(valid) < 2:
+            continue
+
+        # Meme principe Min-Max que le Hybrid Offline.
+        minimum, maximum = min(valid.values()), max(valid.values())
+        span = maximum - minimum
+        if not math.isfinite(span) or span <= 1e-12:
+            continue
+
+        for video_id, score in valid.items():
+            sums[video_id] += model_weight * (score - minimum) / span
+            totals[video_id] += model_weight
+
+    return {vid: sums[vid] / totals[vid] for vid in sums}
+
+
+def _online_cf_weight(item_preferences):
+    """Poids conservateur selon le nombre de videos avec signal individuel."""
+    count = sum(abs(value) > 1e-8 for value in item_preferences.values())
+    if count < ONLINE_CF_MIN_HISTORY:
+        return 0.0
+    return ONLINE_CF_MAX_WEIGHT * min(1.0, count / ONLINE_CF_FULL_HISTORY)
+
+
+# ==========================================
 # 11. INTERFACE PUBLIQUE
 # ==========================================
 
@@ -692,6 +852,8 @@ def recommend_feed(
     interactions,
     interests,
     limit=20,
+    *,
+    collaborative_scores=None,
 ):
     """
     Genere un flux personnalise de videos.
@@ -712,6 +874,15 @@ def recommend_feed(
 
     limit : int
         Nombre maximal de recommandations.
+
+    collaborative_scores : dict ou None, optionnel
+        Predictions pour l'utilisateur courant, issues uniquement de modeles
+        entraines sur les interactions reelles de ScroliTok.
+        Format : {nom_modele: {video_id_public: score}}.
+        Noms : user_knn, item_knn, matrix_factorization.
+        Omettre les predictions non fiables et les utilisateurs inconnus.
+        Sans predictions, le moteur conserve exactement son comportement
+        Content-Based. Ne jamais transmettre de scores KuaiRec historiques.
 
     Returns
     -------
@@ -740,11 +911,19 @@ def recommend_feed(
         tag_preferences,
         exposure,
         last_seen,
+        item_preferences,
     ) = _build_user_profile(
         videos,
         events,
         interests or [],
         now,
+    )
+
+    content_scores = _content_scores(videos, item_preferences)
+    cf_weight = _online_cf_weight(item_preferences)
+    cf_scores = (
+        _combine_collaborative_scores(videos, collaborative_scores)
+        if cf_weight > 0 else {}
     )
 
     candidates = []
@@ -756,7 +935,26 @@ def recommend_feed(
             category_preferences,
             tag_preferences,
             exposure,
+            content_scores.get(video_id, 0.0) if content_scores else None,
         )
+
+        # La penalite de repetition reste appliquee apres la fusion.
+        # Les videos sans prediction CF conservent le score Content-Based.
+        use_cf = video_id in cf_scores
+        if use_cf:
+            base_score = _score_video(
+                video,
+                category_preferences,
+                tag_preferences,
+                {},
+                content_scores.get(video_id, 0.0) if content_scores else None,
+            )
+            penalty = min(0.45, 0.12 * exposure.get(video_id, 0.0))
+            score = float(np.clip(
+                (1.0 - cf_weight) * base_score
+                + cf_weight * cf_scores[video_id] - penalty,
+                0.0, 1.0,
+            ))
 
         recently_seen = False
 
@@ -779,10 +977,14 @@ def recommend_feed(
                 user_id,
                 video_id,
             ),
-            "reason": _recommendation_reason(
-                video,
-                category_preferences,
-                tag_preferences,
+            "reason": (
+                "Recommandation hybride : contenu et comportements collectifs"
+                if use_cf else _recommendation_reason(
+                    video,
+                    category_preferences,
+                    tag_preferences,
+                    content_scores.get(video_id, 0.0),
+                )
             ),
         })
 
