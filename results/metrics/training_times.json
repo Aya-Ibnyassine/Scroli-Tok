@@ -10,10 +10,15 @@
         "model": "content_based",
         "status": "trained",
         "split": "train",
-        "parameters": {},
-        "parameters_source": "defaults",
-        "training_time_seconds": 4.898219799999879,
-        "model_size_mb": 100.62790489196777,
+        "parameters": {
+            "category_weight": 0.6,
+            "description_weight": 0.4,
+            "positive_only": true,
+            "recency_half_life_days": 1
+        },
+        "parameters_source": "validation_optimization",
+        "training_time_seconds": 3.0717859000005774,
+        "model_size_mb": 80.62959575653076,
         "artifact": "content_based.joblib"
     },
     "recent_popularity": {

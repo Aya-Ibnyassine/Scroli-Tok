@@ -81,14 +81,19 @@
         },
         "content_based": {
             "evaluated": true,
-            "parameters": {},
-            "parameters_source": "defaults",
+            "parameters": {
+                "category_weight": 0.6,
+                "description_weight": 0.4,
+                "positive_only": true,
+                "recency_half_life_days": 1
+            },
+            "parameters_source": "validation_optimization",
             "validation_metrics": {
-                "PRECISION@10": 0.0011764705882352942,
-                "RECALL@10": 0.0007371239939827361,
-                "NDCG@10": 0.001255542516315843,
-                "F1@10": 0.000693876514083175,
-                "Coverage@10": 0.0359347442680776
+                "PRECISION@10": 0.004095309009679821,
+                "RECALL@10": 0.002363036360369558,
+                "NDCG@10": 0.003979369469986459,
+                "F1@10": 0.00244700917656488,
+                "Coverage@10": 0.31558641975308643
             }
         },
         "hybrid": {

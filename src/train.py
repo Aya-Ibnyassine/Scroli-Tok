@@ -82,15 +82,25 @@ COLLABORATIVE_MODELS = [
 ]
 
 
-# Configuration provisoire du modele hybride.
-# Recent Popularity sera ajoute apres coordination
-# avec Abdelhadi et optimisation des poids.
+# Modeles dont les hyperparametres sont selectionnes
+# automatiquement sur Validation.
+
+OPTIMIZED_MODELS = [
+    *COLLABORATIVE_MODELS,
+    "content_based",
+    "hybrid",
+]
+
+
+# Composants du modele Hybrid.
+# Recent Popularity est maintenant integre.
 
 HYBRID_COMPONENTS = [
     "user_knn",
     "item_knn",
     "matrix_factorization",
     "content_based",
+    "recent_popularity",
 ]
 
 
@@ -102,7 +112,11 @@ def load_data():
 
     print("Chargement des donnees...")
 
+    # Uniquement les donnees Train.
+    # Aucune lecture de validation.parquet ou test.parquet.
+
     train = pd.read_parquet(TRAIN_PATH)
+
     items = pd.read_parquet(ITEMS_PATH)
 
     user_ids = np.load(
@@ -134,6 +148,9 @@ def load_data():
 
 def load_model_class(name):
 
+    if name not in MODELS:
+        raise ValueError(f"Modele inconnu : {name}")
+
     module_name, class_name, path = MODELS[name]
 
     module = importlib.import_module(module_name)
@@ -152,8 +169,11 @@ def load_model_class(name):
 
 def load_best_params(name, use_defaults=False):
 
-    # Recent Popularity : meilleure fenetre parmi
-    # celles testees sur Validation.
+    if name not in MODELS:
+        raise ValueError(f"Modele inconnu : {name}")
+
+    # Recent Popularity : meilleure fenetre identifiee
+    # pendant le diagnostic sur Validation.
 
     if name == "recent_popularity":
 
@@ -162,17 +182,20 @@ def load_best_params(name, use_defaults=False):
             "validation_recency_diagnostic",
         )
 
-    # Modeles non collaboratifs
+    # Baseline : aucun hyperparametre optimise.
 
-    if name not in COLLABORATIVE_MODELS:
+    if name not in OPTIMIZED_MODELS:
+
         return {}, "defaults"
 
-    # Parametres par defaut pour les essais
+    # Parametres par defaut uniquement pour
+    # les essais explicitement demandes.
 
     if use_defaults:
+
         return {}, "defaults"
 
-    # Chargement des resultats d'optimisation
+    # Chargement des resultats d'optimisation.
 
     path = METRICS_DIR / f"optimization_{name}.json"
 
@@ -180,28 +203,33 @@ def load_best_params(name, use_defaults=False):
 
         raise FileNotFoundError(
             f"Optimisation indisponible pour {name}.\n"
-            f"Fichier attendu : {path}"
+            f"Fichier attendu : {path}\n"
+            "Lancer d'abord l'optimisation sur Validation."
         )
 
-    with path.open("r", encoding="utf-8") as file:
+    with path.open(
+        "r",
+        encoding="utf-8",
+    ) as file:
 
         result = json.load(file)
 
-    # Verification du modele
+    # Verification du nom du modele.
 
     if result.get("model") != name:
 
         raise ValueError(
-            "Modele d'optimisation incorrect"
+            f"Modele d'optimisation incorrect pour {name}"
         )
 
-    # Verification du split
+    # Interdiction d'utiliser Test pour
+    # la selection des hyperparametres.
 
     if result.get("split") != "validation":
 
         raise ValueError(
             "Les hyperparametres doivent etre "
-            "selectionnes sur Validation"
+            "selectionnes exclusivement sur Validation"
         )
 
     params = result.get("best_params")
@@ -216,12 +244,88 @@ def load_best_params(name, use_defaults=False):
 
 
 # ==================================================
-# 5. CONSTRUCTION DU MODELE HYBRIDE
+# 5. VERIFICATION DES POIDS HYBRID
 # ==================================================
 
-def build_hybrid():
+def validate_hybrid_weights(weights):
+
+    if not isinstance(weights, dict):
+
+        raise ValueError(
+            "Les poids Hybrid doivent etre un dictionnaire"
+        )
+
+    expected = set(HYBRID_COMPONENTS)
+
+    received = set(weights.keys())
+
+    if expected != received:
+
+        raise ValueError(
+            "Composants Hybrid incompatibles.\n"
+            f"Attendus : {sorted(expected)}\n"
+            f"Recus : {sorted(received)}"
+        )
+
+    values = np.asarray(
+        list(weights.values()),
+        dtype=float,
+    )
+
+    if not np.isfinite(values).all():
+
+        raise ValueError(
+            "Poids Hybrid non finis"
+        )
+
+    if np.any(values < 0):
+
+        raise ValueError(
+            "Les poids Hybrid doivent etre positifs ou nuls"
+        )
+
+    if not np.isclose(values.sum(), 1.0):
+
+        raise ValueError(
+            "La somme des poids Hybrid doit etre egale a 1"
+        )
+
+
+# ==================================================
+# 6. CONSTRUCTION DU MODELE HYBRIDE
+# ==================================================
+
+def build_hybrid(use_defaults=False):
+
+    # Recuperation des poids avant le chargement
+    # des sous-modeles.
+
+    params, source = load_best_params(
+        "hybrid",
+        use_defaults=use_defaults,
+    )
+
+    if use_defaults:
+
+        # Configuration provisoire reservee aux essais.
+
+        weights = {
+            name: 1.0 / len(HYBRID_COMPONENTS)
+            for name in HYBRID_COMPONENTS
+        }
+
+        source = "provisional_equal_weights"
+
+    else:
+
+        weights = params.get("weights")
+
+    validate_hybrid_weights(weights)
 
     models = {}
+
+    # Chargement des modeles deja entraines.
+    # Hybrid ne reentraine pas ses sous-modeles.
 
     for name in HYBRID_COMPONENTS:
 
@@ -237,14 +341,6 @@ def build_hybrid():
 
         models[name] = model_class.load(path)
 
-    # Poids provisoires egaux.
-    # Ils seront optimises sur Validation.
-
-    weights = {
-        name: 1.0 / len(models)
-        for name in models
-    }
-
     hybrid_class, _ = load_model_class("hybrid")
 
     model = hybrid_class(
@@ -255,18 +351,21 @@ def build_hybrid():
     return (
         model,
         {"weights": weights},
-        "provisional_equal_weights",
+        source,
     )
 
 
 # ==================================================
-# 6. CREATION DU MODELE
+# 7. CREATION DU MODELE
 # ==================================================
 
 def create_model(name, use_defaults=False):
 
     if name == "hybrid":
-        return build_hybrid()
+
+        return build_hybrid(
+            use_defaults=use_defaults,
+        )
 
     model_class, _ = load_model_class(name)
 
@@ -281,7 +380,7 @@ def create_model(name, use_defaults=False):
 
 
 # ==================================================
-# 7. ENTRAINEMENT ET SAUVEGARDE
+# 8. ENTRAINEMENT ET SAUVEGARDE
 # ==================================================
 
 def train_model(
@@ -307,7 +406,7 @@ def train_model(
     print("Parametres :", params)
     print("Source :", params_source)
 
-    # Mesure du temps d'entrainement
+    # Mesure du temps d'entrainement.
 
     start_time = perf_counter()
 
@@ -320,6 +419,8 @@ def train_model(
 
     training_time = perf_counter() - start_time
 
+    # Creation du dossier des artefacts.
+
     path.parent.mkdir(
         parents=True,
         exist_ok=True,
@@ -327,7 +428,8 @@ def train_model(
 
     temp_path = path.with_suffix(".tmp.joblib")
 
-    # Sauvegarde temporaire et verification
+    # Sauvegarde temporaire.
+    # L'ancien modele reste intact si la verification echoue.
 
     try:
 
@@ -336,6 +438,8 @@ def train_model(
         del model
 
         gc.collect()
+
+        # Verification du rechargement.
 
         loaded_model = model_class.load(temp_path)
 
@@ -348,7 +452,7 @@ def train_model(
             )
         )
 
-        # Verification des dimensions
+        # Verification des dimensions.
 
         if predictions.shape != (len(candidates),):
 
@@ -356,7 +460,7 @@ def train_model(
                 "Dimensions des scores invalides"
             )
 
-        # Verification des valeurs
+        # Verification des valeurs.
 
         if not np.isfinite(predictions).all():
 
@@ -368,27 +472,36 @@ def train_model(
 
         gc.collect()
 
-        # Remplacement uniquement apres validation
+        # Remplacement uniquement apres verification.
 
         temp_path.replace(path)
 
     finally:
 
         if temp_path.exists():
+
             temp_path.unlink()
 
-    # Statistiques d'entrainement
+    # Statistiques d'entrainement.
 
     result = {
+
         "model": name,
+
         "status": "trained",
+
         "split": "train",
+
         "parameters": params,
+
         "parameters_source": params_source,
+
         "training_time_seconds": training_time,
+
         "model_size_mb": (
             path.stat().st_size / (1024 ** 2)
         ),
+
         "artifact": path.name,
     }
 
@@ -403,7 +516,7 @@ def train_model(
 
 
 # ==================================================
-# 8. SAUVEGARDE DES STATISTIQUES
+# 9. SAUVEGARDE DES STATISTIQUES
 # ==================================================
 
 def save_training_result(name, result):
@@ -425,6 +538,8 @@ def save_training_result(name, result):
         ) as file:
 
             results = json.load(file)
+
+    # Conservation des statistiques des autres modeles.
 
     results[name] = result
 
@@ -449,7 +564,7 @@ def save_training_result(name, result):
 
 
 # ==================================================
-# 9. PROGRAMME PRINCIPAL
+# 10. PROGRAMME PRINCIPAL
 # ==================================================
 
 def main():
@@ -468,16 +583,14 @@ def main():
         "--use-defaults",
         action="store_true",
         help=(
-            "Utiliser les parametres par defaut "
-            "des modeles collaboratifs pour les essais"
+            "Utiliser les parametres par defaut pour les essais. "
+            "Attention : peut remplacer un modele optimise."
         ),
     )
 
     args = parser.parse_args()
 
     create_directories()
-
-    train, items, user_ids, video_ids = load_data()
 
     if args.model == "all":
 
@@ -486,6 +599,37 @@ def main():
     else:
 
         selected_models = [args.model]
+
+    if args.use_defaults:
+
+        print(
+            "ATTENTION : entrainement avec les parametres "
+            "par defaut. Les artefacts existants peuvent "
+            "etre remplaces."
+        )
+
+    # Verification des hyperparametres avant de commencer.
+    # Evite de lancer un entrainement incomplet si
+    # une optimisation requise est absente.
+
+    for name in selected_models:
+
+        params, _ = load_best_params(
+            name,
+            use_defaults=args.use_defaults,
+        )
+
+        if name == "hybrid" and not args.use_defaults:
+
+            validate_hybrid_weights(
+                params.get("weights")
+            )
+
+    # Chargement des donnees Train.
+
+    train, items, user_ids, video_ids = load_data()
+
+    # Entrainement des modeles selectionnes.
 
     for name in selected_models:
 
@@ -507,4 +651,5 @@ def main():
 
 
 if __name__ == "__main__":
+
     main()
