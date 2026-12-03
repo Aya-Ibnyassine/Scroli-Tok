@@ -29,18 +29,32 @@
     <main class="main-area">
       <div class="page-container">
         <div class="page-header">
-          <h1 class="page-title">Évaluation des modèles de recommandation</h1>
+          <h1 class="page-title">Dashboard &amp; Évaluation</h1>
         </div>
 
-        <div id="offline-metrics-section" style="margin-bottom: 1.5rem;"></div>
+        <!-- Section 1 : Mon activité personnelle (utilisateur connecté via JWT) -->
+        <section style="margin-bottom: 1.75rem;">
+          <h2 style="font-size: 1.1rem; margin-bottom: 0.75rem; color: #00f2ea;">Mon activité personnelle</h2>
+          <div id="personal-activity-grid" class="kpi-grid"></div>
+        </section>
 
-        <div id="kpi-grid" class="kpi-grid" style="margin-bottom: 1.5rem;"></div>
+        <!-- Section 2 : Évaluation scientifique Offline (KuaiRec Big Matrix) -->
+        <section style="margin-bottom: 1.75rem;">
+          <h2 style="font-size: 1.1rem; margin-bottom: 0.75rem;">Évaluation scientifique Offline</h2>
+          <div id="offline-metrics-section"></div>
+        </section>
 
-        <div class="kpi-card" style="margin-bottom: 1.5rem;">
-          <canvas id="metrics-chart" height="110"></canvas>
-        </div>
+        <!-- Section 3 : Statistiques globales Online (Application ScroliTok) -->
+        <section>
+          <h2 style="font-size: 1.1rem; margin-bottom: 0.75rem;">Statistiques globales Online</h2>
+          <div id="kpi-grid" class="kpi-grid" style="margin-bottom: 1.5rem;"></div>
 
-        <div id="online-rankings" class="kpi-grid"></div>
+          <div class="kpi-card" style="margin-bottom: 1.5rem;">
+            <canvas id="metrics-chart" height="110"></canvas>
+          </div>
+
+          <div id="online-rankings" class="kpi-grid"></div>
+        </section>
       </div>
     </main>
   </div>
