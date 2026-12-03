@@ -1,0 +1,9 @@
+{
+    "baseline": {
+        "model": "baseline",
+        "status": "trained",
+        "training_time_seconds": 5.699899000001096,
+        "model_size_mb": 0.10370349884033203,
+        "artifact": "baseline.joblib"
+    }
+}
