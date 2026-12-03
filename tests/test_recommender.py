@@ -625,3 +625,107 @@ def test_dynamic_zero_limit(catalogue):
     assert recommend_feed(
         1, catalogue, [], [], limit=0
     ) == []
+
+# ==========================================
+# 5. HYBRID ONLINE - CONTRAT COLLABORATIF
+# ==========================================
+
+
+def test_hybrid_online_collaborative_scores(catalogue):
+    interactions = [
+        make_event(vid, "view", days=1, watch_time=30, video_duration=30)
+        for vid in ["demo_001", "demo_002", "demo_003"]
+    ]
+    # Predictions synthetiques, au format attendu des trois modeles.
+    predictions = {
+        "user_knn": {"demo_004": 0.1, "demo_005": 0.9},
+        "item_knn": {"demo_004": 0.2, "demo_005": 0.8},
+        "matrix_factorization": {"demo_004": 0.3, "demo_005": 0.7},
+    }
+    base = recommend_feed(1, catalogue, interactions, [], limit=6)
+    mixed = recommend_feed(
+        1, catalogue, interactions, [], limit=6,
+        collaborative_scores=predictions,
+    )
+    base_scores = scores_by_id(base)
+    mixed_scores = scores_by_id(mixed)
+
+    assert len(mixed) == 6
+    assert set(mixed_scores) == set(base_scores)
+    assert all(0 <= score <= 1 for score in mixed_scores.values())
+    assert mixed_scores["demo_005"] > base_scores["demo_005"]
+    assert mixed_scores["demo_004"] < base_scores["demo_004"]
+    # Une prediction absente ne doit pas etre interpretee comme un zero.
+    assert mixed_scores["demo_006"] == pytest.approx(
+        base_scores["demo_006"], abs=1e-5
+    )
+    assert any("hybride" in item["reason"].lower() for item in mixed)
+
+
+def test_hybrid_online_cold_start_fallback(catalogue):
+    predictions = {
+        "user_knn": {"demo_001": 0.1, "demo_003": 0.9},
+    }
+    base = recommend_feed(1, catalogue, [], ["football"], limit=6)
+    mixed = recommend_feed(
+        1, catalogue, [], ["football"], limit=6,
+        collaborative_scores=predictions,
+    )
+    assert base == mixed
+
+
+def test_hybrid_online_invalid_predictions_fallback(catalogue):
+    interactions = [
+        make_event(vid, "view", days=1, watch_time=30, video_duration=30)
+        for vid in ["demo_001", "demo_002", "demo_003"]
+    ]
+    predictions = {
+        "user_knn": {"demo_004": float("nan"), "demo_005": 0.8},
+        "item_knn": {"demo_004": 0.5, "demo_005": 0.5},
+        "matrix_factorization": {"unknown_video": 0.9},
+    }
+    base = recommend_feed(1, catalogue, interactions, [], limit=6)
+    mixed = recommend_feed(
+        1, catalogue, interactions, [], limit=6,
+        collaborative_scores=predictions,
+    )
+    assert scores_by_id(mixed) == pytest.approx(scores_by_id(base), abs=1e-5)
+    assert all("hybride" not in item["reason"].lower() for item in mixed)
+
+def test_hybrid_real_models(offline_data):
+
+    from src.models.user_knn import UserKNNModel
+    from src.models.item_knn import ItemKNNModel
+    from src.models.matrix_factorization import MatrixFactorizationModel
+
+    models = {
+        "content_based": ContentBasedModel(),
+        "user_knn": UserKNNModel(),
+        "item_knn": ItemKNNModel(),
+        "matrix_factorization": MatrixFactorizationModel(),
+    }
+
+    # Entrainement des quatre modeles
+    for model in models.values():
+        model.fit(*offline_data)
+
+    # Initialisation du Hybrid
+    hybrid = HybridModel(
+        models=models,
+        weights={
+            "content_based": 0.4,
+            "user_knn": 0.2,
+            "item_knn": 0.2,
+            "matrix_factorization": 0.2,
+        }
+    )
+
+    hybrid.fit(*offline_data)
+
+    # Prediction
+    candidates = [12, 22]
+    scores = hybrid.score(1, candidates)
+
+    assert len(scores) == 2
+    assert np.all(np.isfinite(scores))
+    assert np.all((scores >= 0) & (scores <= 1))
