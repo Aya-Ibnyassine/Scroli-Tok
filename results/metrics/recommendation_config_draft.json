@@ -1,0 +1,116 @@
+{
+    "project": "ScroliTok",
+    "status": "draft",
+    "ready_for_online": false,
+    "dataset": {
+        "name": "KuaiRec Big Matrix",
+        "total_interactions": 12530806,
+        "split_strategy": "chronological",
+        "train_ratio": 0.8,
+        "validation_ratio": 0.1,
+        "test_ratio": 0.1
+    },
+    "normalization": {
+        "formula": "watch_ratio / (1 + watch_ratio)",
+        "offline_relevance_threshold": 0.5421081185340881,
+        "threshold_method": "train_quantile_75"
+    },
+    "selection": {
+        "metric": "NDCG@10",
+        "split": "validation",
+        "selected_model": null,
+        "best_observed_model": "recent_popularity",
+        "best_observed_score": 0.11068521402181586,
+        "missing_models": [
+            "user_knn",
+            "item_knn",
+            "matrix_factorization",
+            "hybrid"
+        ]
+    },
+    "recency": {
+        "window_days": 1,
+        "method": "interaction_frequency",
+        "source": "validation_recency_diagnostic",
+        "requires_online_validation": true
+    },
+    "models": {
+        "baseline": {
+            "evaluated": true,
+            "parameters": null,
+            "parameters_source": null,
+            "validation_metrics": {
+                "PRECISION@10": 0.0,
+                "RECALL@10": 0.0,
+                "NDCG@10": 0.0,
+                "F1@10": 0.0,
+                "Coverage@10": 0.0012125220458553791
+            }
+        },
+        "recent_popularity": {
+            "evaluated": true,
+            "parameters": {
+                "window_days": 1
+            },
+            "parameters_source": "validation_recency_diagnostic",
+            "validation_metrics": {
+                "PRECISION@10": 0.09508562918838422,
+                "RECALL@10": 0.03821247344042127,
+                "NDCG@10": 0.11068521402181586,
+                "F1@10": 0.04770971548859114,
+                "Coverage@10": 0.007495590828924162
+            }
+        },
+        "user_knn": {
+            "evaluated": false,
+            "parameters": null,
+            "parameters_source": null,
+            "validation_metrics": null
+        },
+        "item_knn": {
+            "evaluated": false,
+            "parameters": null,
+            "parameters_source": null,
+            "validation_metrics": null
+        },
+        "matrix_factorization": {
+            "evaluated": false,
+            "parameters": null,
+            "parameters_source": null,
+            "validation_metrics": null
+        },
+        "content_based": {
+            "evaluated": true,
+            "parameters": {},
+            "parameters_source": "defaults",
+            "validation_metrics": {
+                "PRECISION@10": 0.0011764705882352942,
+                "RECALL@10": 0.0007371239939827361,
+                "NDCG@10": 0.001255542516315843,
+                "F1@10": 0.000693876514083175,
+                "Coverage@10": 0.0359347442680776
+            }
+        },
+        "hybrid": {
+            "evaluated": false,
+            "parameters": null,
+            "parameters_source": null,
+            "validation_metrics": null
+        }
+    },
+    "hybrid": {
+        "weights": null,
+        "optimized": false
+    },
+    "online_policy": {
+        "reuse_offline_parameters": true,
+        "reuse_offline_user_ids": false,
+        "reuse_offline_video_ids": false,
+        "reuse_offline_matrices": false,
+        "reuse_offline_latent_factors": false,
+        "train_on_real_app_interactions": true,
+        "revalidate_parameters_online": true,
+        "cold_start": "user_interests",
+        "fallback": "content_based"
+    }
+}
