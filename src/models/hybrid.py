@@ -238,6 +238,18 @@ class HybridModel:
 
         if user_id not in self.active_users_:
 
+            # Recent Popularity est independant de l'identite utilisateur.
+            # Si active et discriminante, elle sert aussi au cold start.
+            recent = self.models.get("recent_popularity")
+            if recent is not None and self.weights.get("recent_popularity", 0) > 0:
+                raw = np.asarray(recent.score(user_id, valid_ids), dtype=np.float64)
+                if raw.shape != (len(valid_ids),):
+                    raise ValueError("Format Recent Popularity invalide.")
+                normalized = self._normalize_scores(raw)
+                if np.any(normalized > 0):
+                    result[valid] = normalized.astype(np.float32)
+                    return result
+
             result[valid] = (
                 self.popularity_scores_[
                     candidate_indices[valid]

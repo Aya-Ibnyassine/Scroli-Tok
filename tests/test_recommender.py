@@ -729,3 +729,89 @@ def test_hybrid_real_models(offline_data):
     assert len(scores) == 2
     assert np.all(np.isfinite(scores))
     assert np.all((scores >= 0) & (scores <= 1))
+
+# ==========================================
+# 6. RECENCE, INTERACTIONS POSITIVES, TENDANCES
+# ==========================================
+
+
+def test_content_positive_profiles(offline_data):
+    train, items, users, videos = offline_data
+    train = train.copy()
+    # Utilisateur 1 : une interaction football positive et cuisine negative.
+    train.loc[1, "video_id"] = 20
+    train["is_positive"] = [True, False, True, True]
+    model = ContentBasedModel(positive_only=True).fit(train, items, users, videos)
+    control = ContentBasedModel().fit(train, items, users, videos)
+    assert model.score(1, [12])[0] > control.score(1, [12])[0]
+    assert model.score(1, [22])[0] < control.score(1, [22])[0]
+
+
+def test_content_recent_profile(offline_data):
+    train, items, users, videos = offline_data
+    train = train.copy()
+    train.loc[1, "video_id"] = 20
+    train["score"] = [0.9, 0.9, 1.0, 0.8]
+    train["timestamp"] = pd.to_datetime([
+        "2024-01-01", "2024-01-15", "2024-01-15", "2024-01-15"
+    ], utc=True)
+    baseline = ContentBasedModel().fit(train, items, users, videos)
+    recent = ContentBasedModel(recency_half_life_days=1).fit(train, items, users, videos)
+    assert recent.score(1, [22])[0] > baseline.score(1, [22])[0]
+    assert recent.score(1, [12])[0] < baseline.score(1, [12])[0]
+
+
+def test_content_required_recency_columns(offline_data):
+    with pytest.raises(ValueError, match="timestamp"):
+        ContentBasedModel(recency_half_life_days=1).fit(*offline_data)
+    with pytest.raises(ValueError, match="is_positive"):
+        ContentBasedModel(positive_only=True).fit(*offline_data)
+
+
+def test_hybrid_recent_popularity(offline_data):
+    from src.recent_popularity import RecentPopularityModel
+    train, items, users, videos = offline_data
+    train = train.copy()
+    train["timestamp"] = pd.to_datetime([
+        "2024-01-01", "2024-01-01", "2024-01-10", "2024-01-10"
+    ], utc=True)
+    recent = RecentPopularityModel().fit(train)
+    hybrid = HybridModel({"recent_popularity": recent}).fit(train, items, users, videos)
+    for user in [1, 999]:
+        np.testing.assert_allclose(hybrid.score(user, [10, 20, 22]), [0, 1, 0])
+
+
+def test_online_recent_trends(catalogue):
+    baseline = scores_by_id(recommend_feed(1, catalogue, [], [], limit=6))
+    trends = {v["video_id"]: 0 for v in catalogue}
+    trends["demo_005"] = 20
+    feed = recommend_feed(1, catalogue, [], [], limit=6, recent_popularity_scores=trends)
+    scores = scores_by_id(feed)
+    assert scores["demo_005"] > baseline["demo_005"]
+    assert scores["demo_006"] < baseline["demo_006"]
+    assert any("tendance" in v["reason"].lower() for v in feed)
+
+
+def test_online_invalid_trends_fallback(catalogue):
+    baseline = recommend_feed(1, catalogue, [], ["football"], limit=6)
+    trends = {"demo_001": float("nan"), "demo_002": -1, "unknown": 999}
+    assert baseline == recommend_feed(1, catalogue, [], ["football"], limit=6,
+                                       recent_popularity_scores=trends)
+
+
+def test_online_configurable_recency(catalogue):
+    events = [make_event("demo_001", "like", days=5), make_event("demo_003", "like")]
+    default = scores_by_id(recommend_feed(1, catalogue, events, [], limit=6))
+    recent = scores_by_id(recommend_feed(1, catalogue, events, [], limit=6, recency_half_life_days=1))
+    assert recent["demo_002"] < default["demo_002"]
+
+
+def test_hybrid_search_grid():
+    from src.optimize_content_hybrid import content_grid, hybrid_grid
+    configs = content_grid()
+    assert any(p["positive_only"] and p["recency_half_life_days"] for p in configs)
+    assert any(not p["positive_only"] and p["recency_half_life_days"] is None for p in configs)
+    weights = hybrid_grid()
+    assert all(sum(w.values()) == pytest.approx(1) for w in weights)
+    assert any(w["recent_popularity"] == 0 for w in weights)
+    assert any(w["recent_popularity"] == 1 for w in weights)

@@ -39,6 +39,7 @@ CONTENT_MAX_FEATURES = 4096
 
 # Hybrid Online: valeurs initiales, non optimisees sur KuaiRec.
 # Aucun modele collaboratif n'est reimplemente ici.
+ONLINE_TREND_MAX_WEIGHT = 0.15
 ONLINE_CF_MAX_WEIGHT = 0.35
 ONLINE_CF_MIN_HISTORY = 3
 ONLINE_CF_FULL_HISTORY = 10
@@ -337,6 +338,7 @@ def _build_user_profile(
     events,
     interests,
     now,
+    recency_half_life_days=RECENCY_HALF_LIFE,
 ):
 
     category_preferences = defaultdict(float)
@@ -414,7 +416,7 @@ def _build_user_profile(
         decay = _time_decay(
             timestamp,
             now,
-            RECENCY_HALF_LIFE,
+            recency_half_life_days,
         )
 
         item_preferences[video_id] += weight * decay
@@ -449,7 +451,7 @@ def _build_user_profile(
             * _time_decay(
                 timestamp,
                 now,
-                RECENCY_HALF_LIFE,
+                recency_half_life_days,
             )
         )
 
@@ -473,7 +475,7 @@ def _build_user_profile(
             * _time_decay(
                 timestamp,
                 now,
-                RECENCY_HALF_LIFE,
+                recency_half_life_days,
             )
         )
 
@@ -834,6 +836,29 @@ def _combine_collaborative_scores(videos, collaborative_scores):
     return {vid: sums[vid] / totals[vid] for vid in sums}
 
 
+def _normalize_recent_popularity(videos, predictions):
+    """Comptages reels Online sur une fenetre recente (24h recommandee).
+
+    Une absence de score est inconnue; le backend doit envoyer un zero explicite
+    pour une video sans evenement. Aucune donnee KuaiRec n'est utilisee.
+    """
+    if not isinstance(predictions, Mapping):
+        return {}
+    valid = {}
+    for video_id, value in predictions.items():
+        if video_id not in videos:
+            continue
+        score = _safe_float(value, default=float("nan"))
+        if math.isfinite(score) and score >= 0:
+            valid[video_id] = score
+    if len(valid) < 2:
+        return {}
+    low, high = min(valid.values()), max(valid.values())
+    if high - low <= 1e-12:
+        return {}
+    return {vid: (score - low) / (high - low) for vid, score in valid.items()}
+
+
 def _online_cf_weight(item_preferences):
     """Poids conservateur selon le nombre de videos avec signal individuel."""
     count = sum(abs(value) > 1e-8 for value in item_preferences.values())
@@ -854,6 +879,8 @@ def recommend_feed(
     limit=20,
     *,
     collaborative_scores=None,
+    recent_popularity_scores=None,
+    recency_half_life_days=RECENCY_HALF_LIFE,
 ):
     """
     Genere un flux personnalise de videos.
@@ -884,6 +911,16 @@ def recommend_feed(
         Sans predictions, le moteur conserve exactement son comportement
         Content-Based. Ne jamais transmettre de scores KuaiRec historiques.
 
+    recent_popularity_scores : dict ou None
+        Comptages de visionnages/replays reels recents du catalogue Online,
+        par identifiant public, calcules par le backend sur les dernieres 24h.
+        Envoyer des zeros explicites pour les videos sans evenement.
+        Sans tendance valide, aucun changement de comportement.
+
+    recency_half_life_days : float
+        Demi-vie des preferences individuelles. Par defaut 7 jours;
+        a comparer sur donnees Online, jamais sur KuaiRec pour ce moteur.
+
     Returns
     -------
     list[dict]
@@ -896,6 +933,9 @@ def recommend_feed(
     if not catalogue:
         return []
 
+    recency_half_life_days = float(recency_half_life_days)
+    if not math.isfinite(recency_half_life_days) or recency_half_life_days <= 0:
+        raise ValueError("Demi-vie Online invalide.")
     now = datetime.now(timezone.utc)
 
     videos = _prepare_catalogue(catalogue)
@@ -917,6 +957,7 @@ def recommend_feed(
         events,
         interests or [],
         now,
+        recency_half_life_days,
     )
 
     content_scores = _content_scores(videos, item_preferences)
@@ -925,6 +966,8 @@ def recommend_feed(
         _combine_collaborative_scores(videos, collaborative_scores)
         if cf_weight > 0 else {}
     )
+
+    trends = _normalize_recent_popularity(videos, recent_popularity_scores)
 
     candidates = []
 
@@ -938,21 +981,22 @@ def recommend_feed(
             content_scores.get(video_id, 0.0) if content_scores else None,
         )
 
-        # La penalite de repetition reste appliquee apres la fusion.
-        # Les videos sans prediction CF conservent le score Content-Based.
+        # Les composantes absentes ne prennent aucun poids.
+        # La penalite de repetition est appliquee apres la fusion.
         use_cf = video_id in cf_scores
-        if use_cf:
+        use_trend = video_id in trends
+        if use_cf or use_trend:
             base_score = _score_video(
-                video,
-                category_preferences,
-                tag_preferences,
-                {},
+                video, category_preferences, tag_preferences, {},
                 content_scores.get(video_id, 0.0) if content_scores else None,
             )
+            w_cf = cf_weight if use_cf else 0.0
+            w_trend = ONLINE_TREND_MAX_WEIGHT if use_trend else 0.0
             penalty = min(0.45, 0.12 * exposure.get(video_id, 0.0))
             score = float(np.clip(
-                (1.0 - cf_weight) * base_score
-                + cf_weight * cf_scores[video_id] - penalty,
+                (1.0 - w_cf - w_trend) * base_score
+                + w_cf * cf_scores.get(video_id, 0.0)
+                + w_trend * trends.get(video_id, 0.0) - penalty,
                 0.0, 1.0,
             ))
 
@@ -978,8 +1022,12 @@ def recommend_feed(
                 video_id,
             ),
             "reason": (
+                "Recommandation hybride : contenu, comportements collectifs et tendance recente"
+                if use_cf and use_trend else
                 "Recommandation hybride : contenu et comportements collectifs"
-                if use_cf else _recommendation_reason(
+                if use_cf else
+                "Tendance recente de ScroliTok et affinite personnelle"
+                if use_trend else _recommendation_reason(
                     video,
                     category_preferences,
                     tag_preferences,

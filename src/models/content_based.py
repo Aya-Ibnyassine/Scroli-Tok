@@ -24,6 +24,8 @@ class ContentBasedModel:
         description_weight=0.4,
         max_features=4096,
         batch_size=256,
+        positive_only=False,
+        recency_half_life_days=None,
     ):
         if (
             category_weight < 0
@@ -38,6 +40,12 @@ class ContentBasedModel:
         self.description_weight = description_weight / total
         self.max_features = max_features
         self.batch_size = batch_size
+        self.positive_only = bool(positive_only)
+        if recency_half_life_days is not None:
+            recency_half_life_days = float(recency_half_life_days)
+            if not np.isfinite(recency_half_life_days) or recency_half_life_days <= 0:
+                raise ValueError("Demi-vie invalide.")
+        self.recency_half_life_days = recency_half_life_days
 
         self.category_encoder_ = None
         self.tfidf_ = None
@@ -302,9 +310,39 @@ class ContentBasedModel:
         # D. Matrice utilisateurs-videos
         # --------------------------------------
 
+        # Le fallback conserve les scores bruts du Train. Seul le profil
+        # personnalise est filtre et pondere temporellement.
+        profile_scores = scores.copy()
+        if getattr(self, "positive_only", False):
+            if "is_positive" not in train.columns:
+                raise ValueError("is_positive requis pour positive_only.")
+            labels = train["is_positive"]
+            if labels.isna().any() or not labels.isin([True, False]).all():
+                raise ValueError("is_positive doit contenir des labels booleens.")
+            profile_scores[~labels.to_numpy(dtype=bool)] = 0.0
+
+        half_life = getattr(self, "recency_half_life_days", None)
+        if half_life is not None:
+            if "timestamp" not in train.columns:
+                raise ValueError("timestamp requis pour la recence.")
+            timestamps = pd.to_datetime(train["timestamp"], utc=True)
+            if timestamps.isna().any():
+                raise ValueError("Dates Train invalides.")
+            if len(timestamps):
+                # Reference = fin du Train, jamais Validation/Test ni horloge.
+                # Recentrage par utilisateur pour eviter les sous-flux numeriques.
+                # Ce facteur commun s'annule lors de la normalisation L2.
+                days = ((timestamps - timestamps.max()).dt.total_seconds()
+                        / 86400.0).to_numpy(dtype=np.float64)
+                active = profile_scores > 0
+                anchors = np.full(n_users, -np.inf, dtype=np.float64)
+                np.maximum.at(anchors, rows[active], days[active])
+                age = anchors[rows[active]] - days[active]
+                profile_scores[active] *= np.exp2(-age / half_life).astype(np.float32)
+
         interaction_matrix = sparse.csr_matrix(
             (
-                scores,
+                profile_scores,
                 (
                     rows.astype(np.int32),
                     cols.astype(np.int32),
@@ -318,7 +356,7 @@ class ContentBasedModel:
         # n'apportent aucun poids au profil.
         interaction_matrix.eliminate_zeros()
 
-        del rows, cols, scores
+        del rows, cols, scores, profile_scores
 
         # --------------------------------------
         # E. Construction des profils utilisateurs
