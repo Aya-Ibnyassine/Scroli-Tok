@@ -1,5 +1,8 @@
 import json
 from time import perf_counter
+import argparse
+from src.config import TEST_PATH
+from src.train import MODELS, load_model_class
 
 import numpy as np
 import pandas as pd
@@ -478,17 +481,37 @@ def save_results(results, model_name, split_name):
 
 def main():
 
+    parser = argparse.ArgumentParser()
+
+    parser.add_argument(
+        "--model",
+        choices=["all", *MODELS.keys()],
+        default="baseline",
+    )
+
+    parser.add_argument(
+        "--split",
+        choices=["validation", "test"],
+        default="validation",
+    )
+
+    args = parser.parse_args()
+
     create_directories()
 
     print("=" * 55)
     print("SCROLITOK - EVALUATION DES MODELES")
     print("=" * 55)
 
-    # Chargement des donnees de validation
-    print("\nChargement de la validation...")
+    # 1. Selection du dataset
+    split_path = (
+        VALIDATION_PATH
+        if args.split == "validation"
+        else TEST_PATH
+    )
 
-    validation = pd.read_parquet(
-        VALIDATION_PATH,
+    heldout = pd.read_parquet(
+        split_path,
         columns=[
             "user_id",
             "video_id",
@@ -497,67 +520,108 @@ def main():
         ],
     )
 
-    # Chargement du masque d'observation
+    # 2. Chargement du masque et des mappings
     observed = load_npz(
         TRAIN_OBSERVED_PATH
     ).tocsr()
 
-    # Identifiants utilisateurs et videos
-    user_ids = np.load(USER_IDS_PATH)
+    user_ids = np.load(
+        USER_IDS_PATH,
+        allow_pickle=False,
+    )
 
-    video_ids = np.load(VIDEO_IDS_PATH)
+    video_ids = np.load(
+        VIDEO_IDS_PATH,
+        allow_pickle=False,
+    )
 
-    print("Interactions :", len(validation))
+    if observed.shape != (
+        len(user_ids),
+        len(video_ids),
+    ):
+        raise ValueError(
+            "Dimensions du masque incompatibles"
+        )
+
+    print("Split :", args.split)
+    print("Interactions :", len(heldout))
     print("Utilisateurs du Train :", len(user_ids))
     print("Videos du Train :", len(video_ids))
 
-    # Chargement de la Baseline
-    print("\nChargement de la Baseline...")
-
-    model = PopularityModel.load(
-        BASELINE_MODEL_PATH
+    # 3. Selection des modeles
+    selected_models = (
+        list(MODELS.keys())
+        if args.model == "all"
+        else [args.model]
     )
 
-    # Evaluation
-    print("\nEvaluation de la Baseline...")
+    # Verifier la disponibilite des modeles
+    for name in selected_models:
 
-    results = evaluate_model(
-        model,
-        validation,
-        observed,
-        user_ids,
-        video_ids,
-        comparable_scores=True,
-    )
+        _, path = load_model_class(name)
 
-    # Informations supplementaires
-    results["model"] = "Baseline"
+        if not path.exists():
+            raise FileNotFoundError(
+                f"Modele non entraine : {name}\n"
+                f"Fichier attendu : {path}"
+            )
 
-    results["split"] = "validation"
+    # 4. Modeles avec des scores comparables
+    comparable_models = {
+        "baseline",
+        "user_knn",
+    }
 
-    results["training_time_seconds"] = (
-        get_training_time("baseline")
-    )
+    # 5. Evaluation
+    for name in selected_models:
 
-    # Affichage des resultats
-    print("\n" + "=" * 55)
-    print("RESULTATS BASELINE")
-    print("=" * 55)
+        print("\n" + "=" * 55)
+        print("MODELE :", name)
+        print("=" * 55)
 
-    print(
-        json.dumps(
-            results,
-            indent=4,
-            allow_nan=False,
+        model_class, path = load_model_class(name)
+
+        model = model_class.load(path)
+
+        results = evaluate_model(
+            model,
+            heldout,
+            observed,
+            user_ids,
+            video_ids,
+            comparable_scores=(
+                name in comparable_models
+            ),
         )
-    )
 
-    # Sauvegarde des resultats
-    save_results(
-        results,
-        model_name="baseline",
-        split_name="validation",
-    )
+        # 6. Informations supplementaires
+        results["model"] = (
+            "Baseline" if name == "baseline" else name
+        )
+
+        results["split"] = args.split
+
+        results["training_time_seconds"] = (
+            get_training_time(name)
+        )
+
+        # 7. Affichage
+        print(
+            json.dumps(
+                results,
+                indent=4,
+                allow_nan=False,
+            )
+        )
+
+        # 8. Sauvegarde
+        save_results(
+            results,
+            model_name=name,
+            split_name=args.split,
+        )
+
+        del model
 
     print("\nEVALUATION TERMINEE")
 

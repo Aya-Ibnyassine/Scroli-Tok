@@ -5,5 +5,27 @@
         "training_time_seconds": 5.699899000001096,
         "model_size_mb": 0.10370349884033203,
         "artifact": "baseline.joblib"
+    },
+    "content_based": {
+        "model": "content_based",
+        "status": "trained",
+        "split": "train",
+        "parameters": {},
+        "parameters_source": "defaults",
+        "training_time_seconds": 4.898219799999879,
+        "model_size_mb": 100.62790489196777,
+        "artifact": "content_based.joblib"
+    },
+    "recent_popularity": {
+        "model": "recent_popularity",
+        "status": "trained",
+        "split": "train",
+        "parameters": {
+            "window_days": 1
+        },
+        "parameters_source": "validation_recency_diagnostic",
+        "training_time_seconds": 0.12914750000072672,
+        "model_size_mb": 0.018880844116210938,
+        "artifact": "recent_popularity.joblib"
     }
 }
