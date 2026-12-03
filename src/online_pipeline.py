@@ -1,6 +1,7 @@
-"""ScroliTok — étape 3 : préparation Online, matrices et entraînement candidat."""
+"""ScroliTok — étape 4 : préparation, entraînement et publication atomique Online."""
 
 import argparse
+import hashlib
 import shutil
 import tempfile
 from time import perf_counter
@@ -15,7 +16,7 @@ from uuid import UUID, uuid4
 
 import numpy as np
 import pandas as pd
-from scipy.sparse import csr_matrix, save_npz
+from scipy.sparse import csr_matrix, save_npz, load_npz
 from dotenv import load_dotenv
 from sqlalchemy.engine import make_url
 import os
@@ -341,7 +342,8 @@ def prediction_probe(model, snapshot: OnlineSnapshot) -> list[np.ndarray]:
 
 
 def train_models(snapshot: OnlineSnapshot, generation_id: str,
-                 models_dir: Path | None = None, model_classes=None) -> Path:
+                 models_dir: Path | None = None, model_classes=None, *,
+                 data_generation: Path | None = None) -> Path:
     """Entraîner/sauvegarder les 3 candidats. Ne modifie JAMAIS CURRENT.json.
 
     Appeler avec le snapshot et l'identifiant renvoyé par save_snapshot(snapshot).
@@ -355,6 +357,12 @@ def train_models(snapshot: OnlineSnapshot, generation_id: str,
     classes = load_model_classes() if model_classes is None else model_classes
     if set(classes) != set(MODEL_NAMES):
         raise ValueError("Les trois modèles collaboratifs sont obligatoires")
+    data_files = None
+    if data_generation is not None:
+        data_generation = Path(data_generation)
+        if data_generation.name != generation_id:
+            raise ValueError("Identifiant de génération des données incompatible")
+        data_files = file_manifest(data_generation, DATA_FILES)
     from threadpoolctl import threadpool_limits
     root = Path(models_dir) if models_dir is not None else ROOT / "artifacts" / "models" / "online"
     generations = root / "generations"
@@ -406,6 +414,10 @@ def train_models(snapshot: OnlineSnapshot, generation_id: str,
             "readiness": readiness, "models": records,
             "hyperparameter_policy": "model_constructor_defaults",
         }
+        if data_files is not None:
+            verify_manifest(data_generation, data_files, DATA_FILES)
+            metadata.update({"publication_schema_version": 1, "data_files": data_files,
+                             "model_files": file_manifest(staging, MODEL_FILES)})
         (staging / "metadata.json").write_text(
             json.dumps(metadata, indent=2, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8")
         staging.rename(final_dir)
@@ -423,12 +435,180 @@ def train_candidate(snapshot: OnlineSnapshot, data_dir: Path | None = None,
         return {"status": "insufficient_data", **readiness}
     classes = load_model_classes() if model_classes is None else model_classes
     data_generation = save_snapshot(snapshot, data_dir)
-    model_generation = train_models(snapshot, data_generation.name, models_dir, classes)
+    model_generation = train_models(snapshot, data_generation.name, models_dir, classes,
+                                    data_generation=data_generation)
     return {
         "status": "candidate_ready", "generation_id": data_generation.name,
         "data_generation": str(data_generation), "model_generation": str(model_generation),
         "active": False,
     }
+
+
+# Étape 4 : publication d'une génération complète et immuable.
+DATA_FILES = ("interactions.parquet", "items.parquet", "user_video_matrix.npz",
+              "observed_matrix.npz", "user_ids.npy", "video_ids.npy", "metadata.json")
+MODEL_FILES = tuple(f"{name}.joblib" for name in MODEL_NAMES)
+GENERATION_PATTERN = r"\d{8}T\d{6}Z-[0-9a-f]{32}"
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def file_manifest(directory: Path, names) -> dict:
+    result = {}
+    for name in names:
+        path = directory / name
+        if path.is_symlink() or not path.is_file() or path.stat().st_size == 0:
+            raise ValueError(f"Artefact absent, vide ou lien symbolique : {path}")
+        result[name] = {"size_bytes": path.stat().st_size, "sha256": sha256_file(path)}
+    return result
+
+
+def verify_manifest(directory: Path, expected: dict, names):
+    if not isinstance(expected, dict) or set(expected) != set(names):
+        raise ValueError("Manifest incomplet ou incompatible (recréer une génération avec l'étape 4)")
+    if file_manifest(directory, names) != expected:
+        raise ValueError(f"Intégrité des artefacts invalide : {directory}")
+
+
+def read_metadata(path: Path) -> dict:
+    if path.is_symlink():
+        raise ValueError(f"Lien symbolique non autorisé : {path}")
+    value = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(value, dict):
+        raise ValueError(f"Métadonnées invalides : {path}")
+    return value
+
+
+def generation_paths(generation_id, data_dir=None, models_dir=None):
+    if not isinstance(generation_id, str) or not re.fullmatch(GENERATION_PATTERN, generation_id):
+        raise ValueError("Identifiant de génération invalide")
+    data_root = Path(data_dir) if data_dir is not None else ROOT / "data" / "online"
+    model_root = Path(models_dir) if models_dir is not None else ROOT / "artifacts" / "models" / "online"
+    data = data_root / "generations" / generation_id
+    models = model_root / "generations" / generation_id
+    for directory in (data, models):
+        if directory.is_symlink() or directory.parent.is_symlink() or not directory.is_dir():
+            raise ValueError(f"Dossier de génération invalide : {directory}")
+    return data, models, model_root
+
+
+def validate_generation(generation_id: str, data_dir=None, models_dir=None) -> dict:
+    """Vérifier une génération locale candidate, sans désérialiser les Joblib."""
+    data, models, _ = generation_paths(generation_id, data_dir, models_dir)
+    dm = read_metadata(data / "metadata.json")
+    mm = read_metadata(models / "metadata.json")
+    if (dm.get("schema_version") != 1 or mm.get("schema_version") != 1
+            or mm.get("publication_schema_version") != 1
+            or dm.get("generation_id") != generation_id
+            or mm.get("generation_id") != generation_id
+            or mm.get("data_generation_id") != generation_id
+            or dm.get("status") != "data_ready" or mm.get("status") != "candidate_ready"
+            or mm.get("training_scope") != "online"):
+        raise ValueError("Génération incompatible : réentraîner avec --train-publish")
+    verify_manifest(data, mm.get("data_files"), DATA_FILES)
+    verify_manifest(models, mm.get("model_files"), MODEL_FILES)
+    records = mm.get("models", {})
+    if set(records) != set(MODEL_NAMES):
+        raise ValueError("Les trois modèles sont obligatoires")
+    for name in MODEL_NAMES:
+        record = records[name]
+        filename = f"{name}.joblib"
+        if (record.get("file") != filename
+                or record.get("validation") != "finite_scores_and_reload_ok"
+                or record.get("size_bytes") != mm["model_files"][filename]["size_bytes"]):
+            raise ValueError(f"Modèle non validé : {name}")
+    if mm.get("readiness", {}).get("ready") is not True:
+        raise ValueError("Données insuffisantes pour la publication")
+
+    users = np.load(data / "user_ids.npy", allow_pickle=False)
+    videos = np.load(data / "video_ids.npy", allow_pickle=False)
+    scores = load_npz(data / "user_video_matrix.npz")
+    observed = load_npz(data / "observed_matrix.npz")
+    if (users.ndim != 1 or videos.ndim != 1 or users.dtype.kind not in "iu"
+            or (users <= 0).any() or videos.dtype.kind != "U"
+            or not all(map(valid_public_id, videos))
+            or len(np.unique(users)) != len(users) or len(np.unique(videos)) != len(videos)):
+        raise ValueError("Mappings incompatibles")
+    shape = (len(users), len(videos))
+    if (not isinstance(scores, csr_matrix) or not isinstance(observed, csr_matrix)
+            or scores.shape != shape or observed.shape != shape
+            or dm.get("matrix_shape") != list(shape) or mm.get("matrix_shape") != list(shape)
+            or scores.dtype != np.float32 or observed.dtype != np.bool_
+            or not scores.has_canonical_format or not observed.has_canonical_format
+            or not np.isfinite(scores.data).all()
+            or not ((scores.data > 0) & (scores.data <= 1)).all()
+            or not observed.data.all()
+            or scores.nnz != dm.get("nonzero_scores")
+            or observed.nnz != dm.get("observed_pairs")
+            or observed.nnz - scores.nnz != dm.get("observed_zero_scores")
+            or mm["readiness"].get("observed_pairs") != observed.nnz
+            or mm["readiness"].get("positive_pairs") != scores.nnz):
+        raise ValueError("Matrices ou dimensions incompatibles")
+    if (scores - scores.multiply(observed)).nnz:
+        raise ValueError("Score hors masque d'observation")
+    return {
+        "schema_version": 1, "generation_id": generation_id,
+        "training_scope": "online", "matrix_shape": list(shape),
+        "data_metadata_sha256": sha256_file(data / "metadata.json"),
+        "model_metadata_sha256": sha256_file(models / "metadata.json"),
+        "last_watch_event_id": dm["last_watch_event_id"],
+        "valid_watch_events": dm["valid_watch_events"],
+    }
+
+
+def atomic_write_json(path: Path, payload: dict):
+    """Écrire dans le même dossier puis remplacer le pointeur en une opération."""
+    path = Path(path)
+    fd, name = tempfile.mkstemp(prefix=".CURRENT-", suffix=".tmp", dir=path.parent)
+    temporary = Path(name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(payload, stream, indent=2, ensure_ascii=False, allow_nan=False)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def publish_generation(generation_id: str, data_dir=None, models_dir=None) -> dict:
+    """Ne modifier CURRENT.json qu'après succès de tous les contrôles.
+
+    Étape 4 : un seul opérateur à la fois. Le verrou interprocessus arrive à l'étape 5.
+    Les dossiers publiés doivent rester immuables et ne sont pas supprimés ici.
+    """
+    pointer = validate_generation(generation_id, data_dir, models_dir)
+    _, _, root = generation_paths(generation_id, data_dir, models_dir)
+    pointer["published_at"] = datetime.now(timezone.utc).isoformat()
+    atomic_write_json(root / "CURRENT.json", pointer)
+    return pointer
+
+
+def current_status(data_dir=None, models_dir=None) -> dict:
+    root = Path(models_dir) if models_dir is not None else ROOT / "artifacts" / "models" / "online"
+    path = root / "CURRENT.json"
+    if not path.exists():
+        return {"status": "no_active_generation"}
+    pointer = read_metadata(path)
+    verified = validate_generation(pointer.get("generation_id"), data_dir, models_dir)
+    if any(pointer.get(key) != value for key, value in verified.items()):
+        raise ValueError("CURRENT.json incompatible avec la génération référencée")
+    return {**pointer, "status": "active", "integrity": "verified"}
+
+
+def train_and_publish(snapshot: OnlineSnapshot, data_dir=None, models_dir=None, model_classes=None):
+    result = train_candidate(snapshot, data_dir, models_dir, model_classes)
+    if result["status"] != "candidate_ready":
+        return result
+    pointer = publish_generation(result["generation_id"], data_dir, models_dir)
+    return {**result, "status": "published", "active": True, "current": pointer}
 
 
 def main():
@@ -437,14 +617,19 @@ def main():
     modes.add_argument("--inspect", action="store_true", help="Inspecter sans écrire")
     modes.add_argument("--build-matrices", action="store_true", help="Créer une génération de données")
     modes.add_argument("--train-models", action="store_true", help="Entraîner une génération candidate, sans l'activer")
+    modes.add_argument("--train-publish", action="store_true", help="Entraîner, valider et publier une génération")
+    modes.add_argument("--status", action="store_true", help="Vérifier la génération active sans entraînement")
     parser.add_argument("--db", type=Path, help="Base SQLite alternative, pour les tests")
     parser.add_argument("--data-dir", type=Path, help="Dossier de sortie des données")
     parser.add_argument("--models-dir", type=Path, help="Dossier de sortie des modèles")
     args = parser.parse_args()
+    if args.status:
+        print(json.dumps(current_status(args.data_dir, args.models_dir), indent=2, ensure_ascii=False))
+        return
     if args.db is not None and not args.inspect and args.data_dir is None:
         parser.error("Avec --db et une écriture, fournir --data-dir pour isoler les données")
-    if args.db is not None and args.train_models and args.models_dir is None:
-        parser.error("Avec --db et --train-models, fournir --models-dir pour isoler les modèles")
+    if args.db is not None and (args.train_models or args.train_publish) and args.models_dir is None:
+        parser.error("Avec --db et un entraînement, fournir --models-dir pour isoler les modèles")
     snapshot = build_snapshot(args.db if args.db is not None else database_path())
     if args.inspect:
         print(json.dumps({**snapshot.metadata, "training_readiness": training_readiness(snapshot)},
@@ -453,6 +638,9 @@ def main():
         generation = save_snapshot(snapshot, args.data_dir)
         print(f"Generation de donnees creee : {generation}")
         print((generation / "metadata.json").read_text(encoding="utf-8"))
+    elif args.train_publish:
+        print(json.dumps(train_and_publish(snapshot, args.data_dir, args.models_dir),
+                         indent=2, ensure_ascii=False))
     else:
         print(json.dumps(train_candidate(snapshot, args.data_dir, args.models_dir),
                          indent=2, ensure_ascii=False))

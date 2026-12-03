@@ -265,3 +265,145 @@ def test_candidate_data_and_model_alignment(trainable_snapshot, tmp_path, model_
     assert model_meta["data_generation_id"] == data_meta["generation_id"]
     assert model_meta["matrix_shape"] == data_meta["matrix_shape"]
     assert not (tmp_path / "models" / "CURRENT.json").exists()
+
+
+# Étape 4 : les tests de publication n'exécutent jamais les modèles réels.
+from pathlib import Path
+from src.online_pipeline import (
+    current_status, publish_generation, train_and_publish, validate_generation,
+    sha256_file, file_manifest, DATA_FILES,
+)
+
+
+@pytest.fixture
+def publication_roots(tmp_path, monkeypatch):
+    # Substitut Parquet uniquement pour les tests du protocole de publication.
+    # Le test end-to-end plus bas utilise de vrais fichiers Parquet.
+    def fake_parquet(self, path, **kwargs):
+        Path(path).write_text(self.to_json(orient="records", date_format="iso"), encoding="utf-8")
+    monkeypatch.setattr(pd.DataFrame, "to_parquet", fake_parquet)
+    return tmp_path / "data", tmp_path / "models"
+
+
+def test_status_without_generation(tmp_path):
+    assert current_status(tmp_path / "data", tmp_path / "models") == {"status": "no_active_generation"}
+
+
+def test_publish_then_switch(trainable_snapshot, publication_roots, model_classes):
+    data, models = publication_roots
+    first = train_and_publish(trainable_snapshot, data, models, model_classes)
+    assert first["active"] is True and first["status"] == "published"
+    assert current_status(data, models)["generation_id"] == first["generation_id"]
+    second = train_and_publish(trainable_snapshot, data, models, model_classes)
+    assert second["generation_id"] != first["generation_id"]
+    status = current_status(data, models)
+    assert status["generation_id"] == second["generation_id"]
+    assert status["integrity"] == "verified"
+    assert Path(first["data_generation"]).is_dir()
+    assert Path(first["model_generation"]).is_dir()
+    assert status["model_metadata_sha256"] == sha256_file(Path(second["model_generation"]) / "metadata.json")
+    assert status["data_metadata_sha256"] == sha256_file(Path(second["data_generation"]) / "metadata.json")
+
+
+@pytest.mark.parametrize("file_kind,filename", [
+    ("data_generation", "video_ids.npy"),
+    ("data_generation", "interactions.parquet"),
+    ("model_generation", "user_knn.joblib"),
+])
+def test_corrupted_candidate_preserves_current(trainable_snapshot, publication_roots, model_classes,
+                                               file_kind, filename):
+    data, models = publication_roots
+    train_and_publish(trainable_snapshot, data, models, model_classes)
+    pointer = models / "CURRENT.json"
+    before = pointer.read_bytes()
+    candidate = train_candidate(trainable_snapshot, data, models, model_classes)
+    with (Path(candidate[file_kind]) / filename).open("ab") as stream:
+        stream.write(b"corruption")
+    with pytest.raises(ValueError, match="Intégrité"):
+        publish_generation(candidate["generation_id"], data, models)
+    assert pointer.read_bytes() == before
+    assert current_status(data, models)["status"] == "active"
+
+
+def test_missing_model_preserves_current(trainable_snapshot, publication_roots, model_classes):
+    data, models = publication_roots
+    train_and_publish(trainable_snapshot, data, models, model_classes)
+    pointer = models / "CURRENT.json"
+    before = pointer.read_bytes()
+    candidate = train_candidate(trainable_snapshot, data, models, model_classes)
+    (Path(candidate["model_generation"]) / "item_knn.joblib").unlink()
+    with pytest.raises(ValueError, match="Artefact absent"):
+        publish_generation(candidate["generation_id"], data, models)
+    assert pointer.read_bytes() == before
+
+
+def test_publication_replace_failure(trainable_snapshot, publication_roots, model_classes, monkeypatch):
+    import src.online_pipeline as pipeline
+    data, models = publication_roots
+    first = train_and_publish(trainable_snapshot, data, models, model_classes)
+    before = (models / "CURRENT.json").read_bytes()
+    candidate = train_candidate(trainable_snapshot, data, models, model_classes)
+    def fail(*args, **kwargs):
+        raise PermissionError("Pointeur verrouillé")
+    monkeypatch.setattr(pipeline.os, "replace", fail)
+    with pytest.raises(PermissionError):
+        publish_generation(candidate["generation_id"], data, models)
+    assert (models / "CURRENT.json").read_bytes() == before
+    assert current_status(data, models)["generation_id"] == first["generation_id"]
+    assert not list(models.glob(".CURRENT-*.tmp"))
+
+
+def test_status_detects_corrupt_active(trainable_snapshot, publication_roots, model_classes):
+    data, models = publication_roots
+    result = train_and_publish(trainable_snapshot, data, models, model_classes)
+    path = Path(result["model_generation"]) / "item_knn.joblib"
+    path.write_text("invalid", encoding="utf-8")
+    with pytest.raises(ValueError, match="Intégrité"):
+        current_status(data, models)
+
+
+def test_generation_id_traversal_rejected(publication_roots):
+    data, models = publication_roots
+    with pytest.raises(ValueError, match="Identifiant de génération"):
+        validate_generation("../offline", data, models)
+
+
+def test_matrix_mismatch_rejected_even_with_updated_manifest(trainable_snapshot, publication_roots, model_classes):
+    from scipy.sparse import save_npz, csr_matrix
+    data, models = publication_roots
+    result = train_candidate(trainable_snapshot, data, models, model_classes)
+    dg, mg = Path(result["data_generation"]), Path(result["model_generation"])
+    save_npz(dg / "user_video_matrix.npz", csr_matrix((2, 2), dtype=np.float32))
+    path = mg / "metadata.json"
+    meta = json.loads(path.read_text(encoding="utf-8"))
+    meta["data_files"] = file_manifest(dg, DATA_FILES)
+    path.write_text(json.dumps(meta), encoding="utf-8")
+    with pytest.raises(ValueError, match="Matrices ou dimensions"):
+        publish_generation(result["generation_id"], data, models)
+    assert not (models / "CURRENT.json").exists()
+
+
+def test_old_candidate_rejected(trainable_snapshot, publication_roots, model_classes):
+    data, models = publication_roots
+    dg = save_snapshot(trainable_snapshot, data)
+    train_models(trainable_snapshot, dg.name, models, model_classes)  # étape 3, sans manifest
+    with pytest.raises(ValueError, match="Génération incompatible"):
+        publish_generation(dg.name, data, models)
+    assert not (models / "CURRENT.json").exists()
+
+
+def test_insufficient_data_preserves_current(trainable_snapshot, publication_roots, model_classes):
+    data, models = publication_roots
+    first = train_and_publish(trainable_snapshot, data, models, model_classes)
+    trainable_snapshot.interactions = trainable_snapshot.interactions.iloc[:0]
+    result = train_and_publish(trainable_snapshot, data, models, model_classes)
+    assert result["status"] == "insufficient_data"
+    assert current_status(data, models)["generation_id"] == first["generation_id"]
+
+
+def test_real_parquet_publication(trainable_snapshot, tmp_path, model_classes):
+    pytest.importorskip("pyarrow")
+    data, models = tmp_path / "data", tmp_path / "models"
+    result = train_and_publish(trainable_snapshot, data, models, model_classes)
+    assert current_status(data, models)["generation_id"] == result["generation_id"]
+    assert pd.read_parquet(Path(result["data_generation"]) / "interactions.parquet").shape[0] == 4
