@@ -1,4 +1,6 @@
+
 import os
+import logging
 
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -22,8 +24,25 @@ from app.routes import (
     dashboard
 )
 
+# Scheduler du pipeline collaboratif Online
+from src.online_scheduler import (
+    start_online_scheduler,
+    stop_online_scheduler,
+)
+
+
+# ==========================================
+# Configuration
+# ==========================================
 
 load_dotenv()
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+)
+
+logger = logging.getLogger("scrolitok.api")
 
 
 # ==========================================
@@ -57,17 +76,42 @@ CORS_ORIGINS = [
 @asynccontextmanager
 async def lifespan(app: FastAPI):
 
-    Base.metadata.create_all(bind=engine)
-
-    print("Base de donnees ScroliTok initialisee.")
-    print("Frontend : http://127.0.0.1:8000/frontend/")
-    print("Swagger : http://127.0.0.1:8000/docs")
+    scheduler_state = None
 
     try:
+        # 1. Initialisation de la base de données
+        Base.metadata.create_all(bind=engine)
+
+        logger.info("Base de donnees ScroliTok initialisee.")
+        logger.info("Frontend : http://127.0.0.1:8000/frontend/")
+        logger.info("Swagger : http://127.0.0.1:8000/docs")
+
+        # 2. Démarrage du scheduler Online
+        scheduler_state = start_online_scheduler()
+
+        app.state.online_scheduler = scheduler_state
+
+        if scheduler_state["is_leader"]:
+            logger.info(
+                "Scheduler Online actif : execution toutes les 5 minutes."
+            )
+        else:
+            logger.info(
+                "Ce processus FastAPI n'est pas responsable du scheduler."
+            )
+
+        # 3. Application disponible
         yield
 
     finally:
+        # 4. Arrêt propre du scheduler
+        if scheduler_state is not None:
+            stop_online_scheduler(scheduler_state)
+
+        # 5. Fermeture des connexions SQLAlchemy
         engine.dispose()
+
+        logger.info("Application ScroliTok arretee proprement.")
 
 
 # ==========================================
@@ -137,12 +181,11 @@ def home():
 def health():
 
     with engine.connect() as connection:
-
         connection.execute(text("SELECT 1"))
 
     return {
         "status": "ok",
-        "database": "connected"
+        "database": "connected",
     }
 
 
