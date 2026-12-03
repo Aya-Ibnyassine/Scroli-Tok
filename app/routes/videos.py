@@ -1,3 +1,4 @@
+import inspect
 import logging
 
 from datetime import timezone
@@ -254,6 +255,85 @@ def load_recommender():
 
 
 # ==========================================
+# Charger les prédictions collaboratives Online
+# ==========================================
+
+def load_collaborative_scores(
+    user_id: int,
+    catalogue: list[dict]
+):
+
+    try:
+
+        module = import_module("app.online_predictor")
+
+    except ModuleNotFoundError as exc:
+
+        if exc.name == "app.online_predictor":
+            return None
+
+        logger.warning(
+            "Dependance du predictor Online indisponible : %s",
+            exc
+        )
+        return None
+
+    except Exception as exc:
+
+        logger.warning(
+            "Impossible de charger le predictor Online : %s",
+            exc
+        )
+        return None
+
+    predictor_fn = getattr(
+        module,
+        "get_collaborative_scores",
+        None
+    )
+
+    if not callable(predictor_fn):
+        return None
+
+    try:
+
+        candidate_ids = [
+            video["video_id"]
+            for video in catalogue
+            if video.get("video_id")
+        ]
+
+        return predictor_fn(
+            user_id=user_id,
+            candidate_video_ids=candidate_ids
+        )
+
+    except Exception as exc:
+
+        logger.warning(
+            "Prediction collaborative Online ignoree : %s",
+            exc
+        )
+        return None
+
+
+def _supports_collaborative_scores(recommender) -> bool:
+
+    try:
+        parameters = inspect.signature(recommender).parameters
+    except (TypeError, ValueError):
+        return False
+
+    return (
+        "collaborative_scores" in parameters
+        or any(
+            param.kind == inspect.Parameter.VAR_KEYWORD
+            for param in parameters.values()
+        )
+    )
+
+
+# ==========================================
 # Feed temporaire de secours
 # ==========================================
 
@@ -348,16 +428,34 @@ def get_feed(
         len(videos)
     )
 
-    # 4. Appeler le moteur
+    # 4. Appeler le moteur (hybride Online si disponible)
     try:
 
-        recommendations = recommender(
-            user_id=current_user.id,
-            catalogue=catalogue,
-            interactions=interactions,
-            interests=interests,
-            limit=ranking_limit
-        )
+        if _supports_collaborative_scores(recommender):
+
+            collaborative_scores = load_collaborative_scores(
+                current_user.id,
+                catalogue
+            )
+
+            recommendations = recommender(
+                user_id=current_user.id,
+                catalogue=catalogue,
+                interactions=interactions,
+                interests=interests,
+                limit=ranking_limit,
+                collaborative_scores=collaborative_scores
+            )
+
+        else:
+
+            recommendations = recommender(
+                user_id=current_user.id,
+                catalogue=catalogue,
+                interactions=interactions,
+                interests=interests,
+                limit=ranking_limit
+            )
 
         # Vérifier le résultat du moteur
         if not isinstance(recommendations, list):

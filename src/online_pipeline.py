@@ -179,7 +179,6 @@ def build_snapshot(path: Path) -> OnlineSnapshot:
     return OnlineSnapshot(interactions, items, user_ids, video_ids, stats)
 
 
-
 @dataclass
 class OnlineMatrices:
     scores: csr_matrix
@@ -276,11 +275,12 @@ def save_snapshot(snapshot: OnlineSnapshot, data_dir: Path | None = None) -> Pat
 MIN_ACTIVE_USERS = 2
 MIN_OBSERVED_VIDEOS = 2
 MIN_OBSERVED_PAIRS = 4
+MIN_NEW_WATCH_EVENTS = 5
 MODEL_NAMES = ("user_knn", "item_knn", "matrix_factorization")
 
 
 def training_readiness(snapshot: OnlineSnapshot) -> dict:
-    """Seuils absolus de démonstration ; le seuil de nouvelles données viendra ensuite."""
+    """Seuils absolus de démonstration avant tout entraînement."""
     matrices = build_matrices(snapshot)
     train = snapshot.interactions
     counts = {
@@ -299,6 +299,49 @@ def training_readiness(snapshot: OnlineSnapshot) -> dict:
     return {**counts, "ready": not reasons, "reasons": reasons}
 
 
+def check_retrain_needed(
+    snapshot: OnlineSnapshot,
+    data_dir: Path | None = None,
+    models_dir: Path | None = None,
+    min_new_events: int = MIN_NEW_WATCH_EVENTS,
+) -> dict:
+    """Vérifie si suffisamment de nouvelles interactions existent depuis CURRENT.json."""
+    readiness = training_readiness(snapshot)
+    if not readiness["ready"]:
+        return {"should_retrain": False, "reason": "insufficient_data", **readiness}
+
+    try:
+        active = current_status(data_dir, models_dir)
+    except Exception:
+        return {"should_retrain": True, "reason": "no_valid_active_generation", **readiness}
+
+    if active.get("status") != "active":
+        return {"should_retrain": True, "reason": "first_publication", **readiness}
+
+    prev_valid = int(active.get("valid_watch_events", 0))
+    prev_last_id = int(active.get("last_watch_event_id", 0))
+    curr_valid = int(snapshot.metadata.get("valid_watch_events", 0))
+    curr_last_id = int(snapshot.metadata.get("last_watch_event_id", 0))
+
+    new_events = max(0, curr_valid - prev_valid)
+    if curr_last_id <= prev_last_id or new_events < min_new_events:
+        return {
+            "should_retrain": False,
+            "reason": f"insufficient_new_events ({new_events} < {min_new_events})",
+            "new_valid_events": new_events,
+            "active_generation_id": active.get("generation_id"),
+            **readiness,
+        }
+
+    return {
+        "should_retrain": True,
+        "reason": "new_events_threshold_reached",
+        "new_valid_events": new_events,
+        "active_generation_id": active.get("generation_id"),
+        **readiness,
+    }
+
+
 def load_model_classes():
     """Imports différés : --inspect et --build-matrices restent autonomes."""
     from src.models.user_knn import UserKNNModel
@@ -314,10 +357,8 @@ def load_model_classes():
 def prediction_probe(model, snapshot: OnlineSnapshot) -> list[np.ndarray]:
     """Contrôle technique borné, pas une mesure de qualité ML."""
     train = snapshot.interactions
-    # Inclure des items observés, puis quelques items du catalogue sans historique.
     observed_items = train["video_id"].drop_duplicates().tolist()[:5]
     candidate_list = list(dict.fromkeys(observed_items + snapshot.video_ids[:5].tolist()))
-    # Vérifier la gestion d'un nouvel item, absent de la génération.
     known_items = set(snapshot.video_ids.tolist())
     i = 0
     while f"demo_{i}" in known_items:
@@ -329,7 +370,7 @@ def prediction_probe(model, snapshot: OnlineSnapshot) -> list[np.ndarray]:
     cold_user = next((int(u) for u in snapshot.user_ids if u not in known_active), None)
     if cold_user is not None:
         users.append(cold_user)
-    users.append(0)  # ID jamais utilisé par la base SQLite : fallback utilisateur inconnu.
+    users.append(0)
     outputs = []
     for uid in users:
         values = model.score(int(uid), candidate_ids.copy())
@@ -344,11 +385,7 @@ def prediction_probe(model, snapshot: OnlineSnapshot) -> list[np.ndarray]:
 def train_models(snapshot: OnlineSnapshot, generation_id: str,
                  models_dir: Path | None = None, model_classes=None, *,
                  data_generation: Path | None = None) -> Path:
-    """Entraîner/sauvegarder les 3 candidats. Ne modifie JAMAIS CURRENT.json.
-
-    Appeler avec le snapshot et l'identifiant renvoyé par save_snapshot(snapshot).
-    model_classes est un point d'injection pour les tests unitaires uniquement.
-    """
+    """Entraîner/sauvegarder les 3 candidats. Ne modifie JAMAIS CURRENT.json."""
     if not re.fullmatch(r"\d{8}T\d{6}Z-[0-9a-f]{32}", generation_id):
         raise ValueError("Identifiant de génération invalide")
     readiness = training_readiness(snapshot)
@@ -373,14 +410,12 @@ def train_models(snapshot: OnlineSnapshot, generation_id: str,
     staging = Path(tempfile.mkdtemp(prefix=".staging-", dir=generations))
     records = {}
     try:
-        # Limite les pools BLAS/OpenMP ; pas une garantie absolue de charge CPU.
         with threadpool_limits(limits=1):
             for name in MODEL_NAMES:
                 cls = classes[name]
                 print(f"Entraînement : {name}", flush=True)
                 model = cls()
                 started = perf_counter()
-                # Aucune interaction inconnue inventée ; préserver les zéros observés.
                 model.fit(snapshot.interactions.copy(deep=True), snapshot.items.copy(deep=True),
                           snapshot.user_ids.copy(), snapshot.video_ids.copy())
                 training_seconds = perf_counter() - started
@@ -389,7 +424,6 @@ def train_models(snapshot: OnlineSnapshot, generation_id: str,
                 model.save(str(path))
                 if not path.is_file() or path.stat().st_size == 0:
                     raise RuntimeError(f"Artefact manquant ou vide : {name}")
-                # Seulement les artefacts locaux que ce processus vient de créer.
                 loaded = cls.load(str(path))
                 if not isinstance(loaded, cls):
                     raise TypeError(f"load() doit restituer une instance de {cls.__name__}")
@@ -444,7 +478,6 @@ def train_candidate(snapshot: OnlineSnapshot, data_dir: Path | None = None,
     }
 
 
-# Étape 4 : publication d'une génération complète et immuable.
 DATA_FILES = ("interactions.parquet", "items.parquet", "user_video_matrix.npz",
               "observed_matrix.npz", "user_ids.npy", "video_ids.npy", "metadata.json")
 MODEL_FILES = tuple(f"{name}.joblib" for name in MODEL_NAMES)
@@ -579,11 +612,7 @@ def atomic_write_json(path: Path, payload: dict):
 
 
 def publish_generation(generation_id: str, data_dir=None, models_dir=None) -> dict:
-    """Ne modifier CURRENT.json qu'après succès de tous les contrôles.
-
-    Étape 4 : un seul opérateur à la fois. Le verrou interprocessus arrive à l'étape 5.
-    Les dossiers publiés doivent rester immuables et ne sont pas supprimés ici.
-    """
+    """Ne modifier CURRENT.json qu'après succès de tous les contrôles."""
     pointer = validate_generation(generation_id, data_dir, models_dir)
     _, _, root = generation_paths(generation_id, data_dir, models_dir)
     pointer["published_at"] = datetime.now(timezone.utc).isoformat()

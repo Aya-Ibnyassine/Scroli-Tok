@@ -1,4 +1,3 @@
-
 """
 ScroliTok - Online Scheduler
 
@@ -9,7 +8,6 @@ Un second verrou empêche les entraînements concurrents.
 
 import logging
 from datetime import datetime, timezone
-from pathlib import Path
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from filelock import FileLock, Timeout
@@ -17,6 +15,7 @@ from filelock import FileLock, Timeout
 from src.online_pipeline import (
     ROOT,
     build_snapshot,
+    check_retrain_needed,
     database_path,
     train_and_publish,
 )
@@ -32,7 +31,7 @@ INTERVAL_MINUTES = 5
 
 def run_online_pipeline():
     """
-    Exécute une seule fois le pipeline complet.
+    Exécute une seule fois le pipeline complet si de nouvelles données existent.
 
     Le verrou est interprocessus : il protège aussi contre
     un lancement manuel simultané ou un autre processus.
@@ -43,9 +42,14 @@ def run_online_pipeline():
 
     try:
         with training_lock.acquire(timeout=0):
-            logger.info("Démarrage du pipeline Online")
+            logger.info("Vérification du pipeline Online")
 
             snapshot = build_snapshot(database_path())
+
+            decision = check_retrain_needed(snapshot)
+            if not decision["should_retrain"]:
+                logger.info("Réentraînement ignoré : %s", decision["reason"])
+                return {"status": "skipped", **decision}
 
             result = train_and_publish(snapshot)
 
@@ -88,9 +92,7 @@ def start_online_scheduler():
     leader_lock = FileLock(str(LEADER_LOCK_PATH))
 
     try:
-        # Un seul worker FastAPI peut devenir leader.
         leader_lock.acquire(timeout=0)
-
     except Timeout:
         logger.info(
             "Un autre processus FastAPI possède déjà le scheduler."
@@ -136,7 +138,6 @@ def start_online_scheduler():
 
 def stop_online_scheduler(state):
     """Arrête le scheduler et libère le verrou leader."""
-
     if not state or not state.get("is_leader"):
         return
 
@@ -147,7 +148,6 @@ def stop_online_scheduler(state):
         if scheduler and scheduler.running:
             scheduler.shutdown(wait=False)
             logger.info("Scheduler Online arrêté.")
-
     finally:
         if leader_lock and leader_lock.is_locked:
             leader_lock.release()
