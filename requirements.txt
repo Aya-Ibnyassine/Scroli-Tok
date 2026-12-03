@@ -43,3 +43,6 @@ opencv-python-headless==4.10.0.84
 pytest==8.3.4
 pytest-cov==6.0.0
 httpx==0.28.1
+
+APScheduler>=3.10,<4
+filelock>=3.13
