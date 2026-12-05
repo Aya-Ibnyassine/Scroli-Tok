@@ -130,9 +130,141 @@ def optimize_content(data):
     return best_model
 
 
+def evaluate_hybrid_grid(model, weight_grid, heldout, observed, user_ids, video_ids):
+    """Meme classement que evaluate_model, avec cache local a chaque utilisateur.
+
+    Une prediction et une normalisation par sous-modele utile et par utilisateur.
+    Les sommes, le float32 final et le fallback reproduisent HybridModel.score.
+    Aucune prediction de Validation n'est utilisee pour entrainer les modeles.
+    """
+    from src.evaluation import K_VALUES, predict_scores, ranking_metrics
+    from tqdm import tqdm
+
+    user_ids = np.asarray(user_ids)
+    video_ids = np.asarray(video_ids)
+    if (not model.fitted_ or not np.array_equal(model.user_ids_, user_ids)
+            or not np.array_equal(model.video_ids_, video_ids)):
+        raise ValueError("Mappings incompatibles avec HybridModel.")
+    if observed.shape != (len(user_ids), len(video_ids)):
+        raise ValueError("Dimensions du masque incompatibles.")
+    if not weight_grid:
+        raise ValueError("Grille hybride vide.")
+
+    # Normaliser les poids exactement comme HybridModel.set_weights.
+    normalized_weights = []
+    previous_weights = dict(model.weights)
+    try:
+        for weights in weight_grid:
+            model.set_weights(weights)
+            normalized_weights.append(dict(model.weights))
+    finally:
+        model.weights = previous_weights
+
+    names = list(model.models)  # conserver l'ordre des additions flottantes
+    needed = [name for name in names
+              if any(w[name] > 0 for w in normalized_weights)]
+    stats = [dict(
+        metrics={k: {m: [] for m in ("precision", "recall", "ndcg", "f1")}
+                 for k in K_VALUES},
+        coverage={k: set() for k in K_VALUES},
+        times=[],
+    ) for _ in weight_grid]
+
+    user_index = {user: i for i, user in enumerate(user_ids)}
+    known_videos = set(video_ids)
+    positives = heldout.loc[heldout["is_positive"], ["user_id", "video_id"]].drop_duplicates()
+    relevant_by_user = positives.groupby("user_id")["video_id"].agg(set)
+    evaluated = excluded = eligible_pairs = 0
+    prediction_calls = {name: 0 for name in names}
+    start_grid = perf_counter()
+
+    for user_id, relevant in tqdm(relevant_by_user.items(), total=len(relevant_by_user),
+                                  desc=f"Hybrid - {len(weight_grid)} poids (cache par utilisateur)"):
+        if user_id not in user_index:
+            excluded += 1
+            continue
+        row = user_index[user_id]
+        seen = observed.indices[observed.indptr[row]:observed.indptr[row + 1]]
+        relevant = relevant.intersection(known_videos) - set(video_ids[seen])
+        if not relevant:
+            excluded += 1
+            continue
+        mask = np.ones(len(video_ids), dtype=bool)
+        mask[seen] = False
+        candidates = video_ids[mask]
+        if not len(candidates):
+            excluded += 1
+            continue
+
+        active = user_id in model.active_users_
+        # Pour un utilisateur inactif, le Hybrid original n'utilise que
+        # Recent Popularity (si active et discriminante) ou le fallback.
+        requested = needed if active else [n for n in needed if n == "recent_popularity"]
+        cached = {}
+        component_times = {}
+        for name in requested:
+            t0 = perf_counter()
+            raw = predict_scores(model.models[name], user_id, candidates)
+            cached[name] = model._normalize_scores(raw)
+            component_times[name] = perf_counter() - t0
+            prediction_calls[name] += 1
+        fallback = model.popularity_scores_[mask] if not active else None
+
+        for weights, stat in zip(normalized_weights, stats):
+            t0 = perf_counter()
+            if active:
+                combined = np.zeros(len(candidates), dtype=np.float64)
+                for name in names:
+                    if weights[name] > 0:
+                        combined += weights[name] * cached[name]
+                scores = np.clip(combined, 0.0, 1.0).astype(np.float32)
+            else:
+                recent = cached.get("recent_popularity")
+                if (weights.get("recent_popularity", 0) > 0 and recent is not None
+                        and np.any(recent > 0)):
+                    scores = recent.astype(np.float32)
+                else:
+                    scores = fallback
+            # Estimation du cout d'inference par configuration si elle etait
+            # seule: cout des composantes actives + combinaison/classement.
+            # Ce n'est PAS une mesure directe d'un appel HybridModel.score.
+            order = np.lexsort((candidates, -scores))
+            recommended = candidates[order[:max(K_VALUES)]]
+            stat["times"].append(perf_counter() - t0 + sum(
+                component_times[n] for n in requested if weights[n] > 0))
+            for k in K_VALUES:
+                values = ranking_metrics(recommended, relevant, k)
+                for name, value in values.items():
+                    stat["metrics"][k][name].append(value)
+                stat["coverage"][k].update(recommended[:k].tolist())
+        evaluated += 1
+        eligible_pairs += len(relevant)
+        # Le cache est local a cette iteration, pas de matrice globale U x I.
+
+    results = []
+    for stat in stats:
+        result = {}
+        for k in K_VALUES:
+            for name in ("precision", "recall", "ndcg", "f1"):
+                values = stat["metrics"][k][name]
+                result[f"{name.upper()}@{k}"] = float(np.mean(values)) if values else None
+            result[f"Coverage@{k}"] = len(stat["coverage"][k]) / len(video_ids) if evaluated else None
+        result.update(evaluated_users=evaluated, excluded_users=excluded,
+                      total_positive_pairs=len(positives), eligible_positive_pairs=eligible_pairs,
+                      candidate_catalogue_size=len(video_ids),
+                      inference_time_ms_per_user=(float(np.mean(stat["times"]) * 1000)
+                                                  if stat["times"] else None),
+                      MAE=None, RMSE=None, prediction_pairs=None)
+        results.append(result)
+    info = dict(strategy="per_user_normalized_score_cache",
+                elapsed_seconds=perf_counter() - start_grid,
+                submodel_score_calls=prediction_calls,
+                inference_time_method="estimated_single_configuration_component_and_ranking_time")
+    return results, info
+
+
 def optimize_hybrid(data, content_model=None):
     from src.train import load_model_class
-    from src.evaluation import evaluate_model
     train, val, items, observed, users, videos = data
     if content_model is None:
         if not CONTENT_MODEL_PATH.exists():
@@ -150,13 +282,17 @@ def optimize_hybrid(data, content_model=None):
     start = perf_counter()
     model = HybridModel(models).fit(train, items, users, videos)
     init_seconds = perf_counter() - start
-    trials = []
-    for weights in hybrid_grid():
+    grid = hybrid_grid()
+    # Mesurer le cout de configuration separement du classement mutualise.
+    setup_times = []
+    for weights in grid:
         start = perf_counter()
         model.set_weights(weights)
-        elapsed = perf_counter() - start
-        metrics = evaluate_model(model, val, observed, users, videos)
-        trial = dict(params={"weights": weights}, metrics=metrics, training_time_seconds=init_seconds + elapsed)
+        setup_times.append(init_seconds + perf_counter() - start)
+    metrics_grid, optimization_info = evaluate_hybrid_grid(model, grid, val, observed, users, videos)
+    trials = []
+    for weights, metrics, elapsed in zip(grid, metrics_grid, setup_times):
+        trial = dict(params={"weights": weights}, metrics=metrics, training_time_seconds=elapsed)
         trials.append(trial)
         print("Hybrid:", weights, "| NDCG@10:", metric(trial), flush=True)
     best = best_of(trials)
@@ -168,6 +304,9 @@ def optimize_hybrid(data, content_model=None):
     model.set_weights(best["params"]["weights"])
     # Temps d'initialisation hybride, hors sous-modeles deja entraines.
     result = result_record("hybrid", trials, best, comparisons)
+    result["optimization"] = optimization_info
+    print("Appels aux sous-modeles:", optimization_info["submodel_score_calls"], flush=True)
+    print("Temps optimisation hybride (s):", optimization_info["elapsed_seconds"], flush=True)
     publish("hybrid", model, HYBRID_MODEL_PATH, result, best)
 
 
