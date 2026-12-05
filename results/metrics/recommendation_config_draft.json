@@ -22,9 +22,6 @@
         "best_observed_model": "recent_popularity",
         "best_observed_score": 0.11068521402181586,
         "missing_models": [
-            "user_knn",
-            "item_knn",
-            "matrix_factorization",
             "hybrid"
         ]
     },
@@ -62,22 +59,57 @@
             }
         },
         "user_knn": {
-            "evaluated": false,
-            "parameters": null,
-            "parameters_source": null,
-            "validation_metrics": null
+            "evaluated": true,
+            "parameters": {
+                "k": 50,
+                "fallback_shrinkage": 20.0,
+                "neighbor_shrinkage": 2.0,
+                "recency_half_life_days": 1
+            },
+            "parameters_source": "validation_optimization",
+            "validation_metrics": {
+                "PRECISION@10": 0.039508562918838426,
+                "RECALL@10": 0.025525158970882606,
+                "NDCG@10": 0.03739584985559159,
+                "F1@10": 0.023901979620253748,
+                "Coverage@10": 0.007385361552028218
+            }
         },
         "item_knn": {
-            "evaluated": false,
-            "parameters": null,
-            "parameters_source": null,
-            "validation_metrics": null
+            "evaluated": true,
+            "parameters": {
+                "k": 10,
+                "fallback_shrinkage": 20.0,
+                "neighbor_shrinkage": 2.0,
+                "recency_half_life_days": 1
+            },
+            "parameters_source": "validation_optimization",
+            "validation_metrics": {
+                "PRECISION@10": 0.026448250186150407,
+                "RECALL@10": 0.017534838993516697,
+                "NDCG@10": 0.025187178070312864,
+                "F1@10": 0.016290395771833208,
+                "Coverage@10": 0.019290123456790122
+            }
         },
         "matrix_factorization": {
-            "evaluated": false,
-            "parameters": null,
-            "parameters_source": null,
-            "validation_metrics": null
+            "evaluated": true,
+            "parameters": {
+                "n_factors": 32,
+                "n_iters": 10,
+                "reg": 1.0,
+                "random_state": 42,
+                "fallback_shrinkage": 0.0,
+                "recency_half_life_days": 1
+            },
+            "parameters_source": "validation_optimization",
+            "validation_metrics": {
+                "PRECISION@10": 0.061370067014147434,
+                "RECALL@10": 0.034210405342663903,
+                "NDCG@10": 0.06753350747110372,
+                "F1@10": 0.03480245303732079,
+                "Coverage@10": 0.058421516754850085
+            }
         },
         "content_based": {
             "evaluated": true,
