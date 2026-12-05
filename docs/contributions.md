@@ -24,3 +24,28 @@
      - **Activité personnelle** de l'utilisateur connecté (vidéos visionnées, temps cumulé, likes, favoris, ratio moyen et préférences actives) ;
      - **Statistiques globales Online** issues de `GET /api/dashboard/metrics` (KPI d'engagement, évolution journalière et classements des catégories/vidéos) ;
      - **Évaluation scientifique Offline** (KuaiRec Big Matrix), séparée des métriques en ligne et affichée comme indisponible tant que les résultats expérimentaux consolidés ne sont pas intégrés.
+
+
+## Abderrahmane — Backend FastAPI, persistance SQLite et pipeline collaboratif Online
+
+### Périmètre réalisé
+
+1. **Architecture Backend, base de données et sécurité (`app/`, `scripts/seed_database.py`, `docs/CONTRACT.md`) :**
+   - Conception du schéma relationnel SQLite avec SQLAlchemy (`app/database.py`, `app/models.py`) gérant les utilisateurs, le catalogue vidéo (`demo_XXX`), les préférences (*Cold Start*), les états (`like` / `favorite`) et le journal horodaté des événements (`interaction_events` avec déduplication stricte par `event_id` UUID).
+   - Implémentation de l'authentification JWT et du hachage sécurisé des mots de passe (`app/security.py`, `app/routes/auth.py`), de la validation stricte des entrées/sorties Pydantic (`app/schemas.py`) et du peuplement automatisé de la base via `scripts/seed_database.py`.
+   - Exposition de l'ensemble des routes REST (`app/main.py`, `app/routes/`) : authentification, gestion des préférences, favoris et historique (`users.py`), collecte idempotente des 7 types d'interactions (`interactions.py`), agrégation des métriques temps réel (`dashboard.py`) et service du catalogue/feed dynamique (`videos.py`).
+
+2. **Extraction Online, normalisation et matrices creuses (`src/online_pipeline.py`) :**
+   - Mise en place d'une extraction transactionnelle en lecture seule (`?mode=ro`) depuis `scrolitok.db`, filtrant exclusivement les signaux de visionnage (`view`, `skip`, `replay`) des utilisateurs réels de l'application (sans mélange avec les identifiants ou matrices KuaiRec).
+   - Recalcul et validation du ratio de visionnage historique (`watch_time / video_duration`), normalisation continue $s = \frac{r}{1 + r} \in [0, 1[$ et agrégation par paire `(user_id, video_id)`.
+   - Construction de matrices creuses SciPy alignées (`user_video_matrix.npz` en `float32` et masque `observed_matrix.npz` en `bool`) pour préserver la distinction entre une interaction observée de score nul et une vidéo non vue, accompagnées des tables Parquet et des index NumPy (`user_ids.npy`, `video_ids.npy`) dans `data/online/generations/`.
+
+3. **Entraînement collaboratif Online, configuration Offline et publication atomique (`src/online_pipeline.py`) :**
+   - Orchestration de l'entraînement des trois modèles collaboratifs (`UserKNNModel`, `ItemKNNModel`, `MatrixFactorizationModel`) avec vérification des dimensions, des scores finis et de la reproductibilité après sérialisation `.joblib` dans `artifacts/models/online/generations/`.
+   - Intégration sécurisée du pont de configuration `artifacts/config/recommendation_config.json` (filtrage des hyperparamètres via `inspect.signature`, contrôle de `ready_for_online` et rejet explicite de toute réutilisation d'artefacts KuaiRec), avec repli automatique sur les constructeurs par défaut.
+   - Implémentation d'un déploiement atomique sans interruption de service : écriture dans un répertoire temporaire `.staging-*`, contrôle d'intégrité par empreintes SHA-256 et bascule atomique du pointeur `CURRENT.json` (conservant la génération active précédente en cas d'erreur ou de données insuffisantes), complétée par les commandes CLI (`--inspect`, `--build-matrices`, `--train-models`, `--train-publish`, `--status`).
+
+4. **Automatisation par planificateur et inférence hybride temps réel (`src/online_scheduler.py`, `app/online_predictor.py`, `app/routes/videos.py`) :**
+   - Automatisation du réentraînement toutes les **5 minutes** via `APScheduler` au cycle de vie de FastAPI (`lifespan`), protégée par doubles verrous interprocessus `FileLock` (`online_scheduler_leader.lock` et `online_training.lock`) et conditionnée à un seuil d'au moins **5 nouvelles interactions valides** (`check_retrain_needed()`).
+   - Développement de `OnlinePredictor` (`app/online_predictor.py`) : chargement *thread-safe* en mémoire de la génération référencée par `CURRENT.json`, rechargement à chaud lors d'une nouvelle publication, gestion transparente du *cold-start* et injection des `collaborative_scores` dans `recommend_feed()` (`app/routes/videos.py`).
+   - Validation complète par les suites de tests automatisés (`tests/test_api.py`, `tests/test_online_pipeline.py`, `tests/test_online_predictor.py`).
