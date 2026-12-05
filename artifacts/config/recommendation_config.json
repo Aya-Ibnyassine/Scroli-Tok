@@ -1,0 +1,223 @@
+{
+    "project": "ScroliTok",
+    "status": "final",
+    "ready_for_online": true,
+    "dataset": {
+        "name": "KuaiRec Big Matrix",
+        "total_interactions": 12530806,
+        "split_strategy": "chronological",
+        "train_ratio": 0.8,
+        "validation_ratio": 0.1,
+        "test_ratio": 0.1
+    },
+    "normalization": {
+        "formula": "watch_ratio / (1 + watch_ratio)",
+        "offline_relevance_threshold": 0.5421081185340881,
+        "threshold_method": "train_quantile_75"
+    },
+    "selection": {
+        "metric": "NDCG@10",
+        "split": "validation",
+        "selected_model": "hybrid",
+        "best_observed_model": "hybrid",
+        "best_observed_score": 0.13395501837665863,
+        "selected_model_test_score": 0.018554494753004896,
+        "best_test_model": "user_knn",
+        "best_test_score": 0.031028657418056185,
+        "missing_models": []
+    },
+    "recency": {
+        "window_days": 1,
+        "method": "interaction_frequency",
+        "source": "validation_recency_diagnostic",
+        "requires_online_validation": true
+    },
+    "models": {
+        "baseline": {
+            "evaluated": true,
+            "parameters": null,
+            "parameters_source": null,
+            "validation_metrics": {
+                "PRECISION@10": 0.0,
+                "RECALL@10": 0.0,
+                "NDCG@10": 0.0,
+                "F1@10": 0.0,
+                "Coverage@10": 0.0012125220458553791
+            },
+            "test_metrics": {
+                "PRECISION@10": 0.0,
+                "RECALL@10": 0.0,
+                "NDCG@10": 0.0,
+                "F1@10": 0.0,
+                "Coverage@10": 0.0012125220458553791
+            }
+        },
+        "recent_popularity": {
+            "evaluated": true,
+            "parameters": {
+                "window_days": 1
+            },
+            "parameters_source": "validation_recency_diagnostic",
+            "validation_metrics": {
+                "PRECISION@10": 0.09508562918838422,
+                "RECALL@10": 0.03821247344042127,
+                "NDCG@10": 0.11068521402181586,
+                "F1@10": 0.04770971548859114,
+                "Coverage@10": 0.007495590828924162
+            },
+            "test_metrics": {
+                "PRECISION@10": 0.01632623071271124,
+                "RECALL@10": 0.006013790638070323,
+                "NDCG@10": 0.017261501302624462,
+                "F1@10": 0.0075621785296313745,
+                "Coverage@10": 0.007495590828924162
+            }
+        },
+        "user_knn": {
+            "evaluated": true,
+            "parameters": {
+                "k": 50,
+                "fallback_shrinkage": 20.0,
+                "neighbor_shrinkage": 2.0,
+                "recency_half_life_days": 1
+            },
+            "parameters_source": "validation_optimization",
+            "validation_metrics": {
+                "PRECISION@10": 0.039508562918838426,
+                "RECALL@10": 0.025525158970882606,
+                "NDCG@10": 0.03739584985559159,
+                "F1@10": 0.023901979620253748,
+                "Coverage@10": 0.007385361552028218
+            },
+            "test_metrics": {
+                "PRECISION@10": 0.036252755326965466,
+                "RECALL@10": 0.01839409000740468,
+                "NDCG@10": 0.031028657418056185,
+                "F1@10": 0.019531757992970158,
+                "Coverage@10": 0.007385361552028218
+            }
+        },
+        "item_knn": {
+            "evaluated": true,
+            "parameters": {
+                "k": 10,
+                "fallback_shrinkage": 20.0,
+                "neighbor_shrinkage": 2.0,
+                "recency_half_life_days": 1
+            },
+            "parameters_source": "validation_optimization",
+            "validation_metrics": {
+                "PRECISION@10": 0.026448250186150407,
+                "RECALL@10": 0.017534838993516697,
+                "NDCG@10": 0.025187178070312864,
+                "F1@10": 0.016290395771833208,
+                "Coverage@10": 0.019290123456790122
+            },
+            "test_metrics": {
+                "PRECISION@10": 0.020411462160176343,
+                "RECALL@10": 0.00946063153002222,
+                "NDCG@10": 0.016892194304060165,
+                "F1@10": 0.010262220442210701,
+                "Coverage@10": 0.019400352733686066
+            }
+        },
+        "matrix_factorization": {
+            "evaluated": true,
+            "parameters": {
+                "n_factors": 32,
+                "n_iters": 10,
+                "reg": 1.0,
+                "random_state": 42,
+                "fallback_shrinkage": 0.0,
+                "recency_half_life_days": 1
+            },
+            "parameters_source": "validation_optimization",
+            "validation_metrics": {
+                "PRECISION@10": 0.061370067014147434,
+                "RECALL@10": 0.034210405342663903,
+                "NDCG@10": 0.06753350747110372,
+                "F1@10": 0.03480245303732079,
+                "Coverage@10": 0.058421516754850085
+            },
+            "test_metrics": {
+                "PRECISION@10": 0.03416605437178545,
+                "RECALL@10": 0.015885199578366167,
+                "NDCG@10": 0.030930975490467794,
+                "F1@10": 0.017232406543888277,
+                "Coverage@10": 0.06018518518518518
+            }
+        },
+        "content_based": {
+            "evaluated": true,
+            "parameters": {
+                "category_weight": 0.6,
+                "description_weight": 0.4,
+                "positive_only": true,
+                "recency_half_life_days": 1
+            },
+            "parameters_source": "validation_optimization",
+            "validation_metrics": {
+                "PRECISION@10": 0.004095309009679821,
+                "RECALL@10": 0.002363036360369558,
+                "NDCG@10": 0.003979369469986459,
+                "F1@10": 0.00244700917656488,
+                "Coverage@10": 0.31558641975308643
+            },
+            "test_metrics": {
+                "PRECISION@10": 0.0014401175606171934,
+                "RECALL@10": 0.0008197933543361124,
+                "NDCG@10": 0.001350524687148897,
+                "F1@10": 0.0007929770891894002,
+                "Coverage@10": 0.3210978835978836
+            }
+        },
+        "hybrid": {
+            "evaluated": true,
+            "parameters": {
+                "weights": {
+                    "user_knn": 0.08333333333333333,
+                    "item_knn": 0.08333333333333333,
+                    "matrix_factorization": 0.08333333333333333,
+                    "content_based": 0.25,
+                    "recent_popularity": 0.5
+                }
+            },
+            "parameters_source": "validation_optimization",
+            "validation_metrics": {
+                "PRECISION@10": 0.1153090096798213,
+                "RECALL@10": 0.04661467924186492,
+                "NDCG@10": 0.13395501837665863,
+                "F1@10": 0.05789102201431438,
+                "Coverage@10": 0.015983245149911816
+            },
+            "test_metrics": {
+                "PRECISION@10": 0.018251285819250552,
+                "RECALL@10": 0.006557059301622101,
+                "NDCG@10": 0.018554494753004896,
+                "F1@10": 0.008416767182479799,
+                "Coverage@10": 0.01521164021164021
+            }
+        }
+    },
+    "hybrid": {
+        "weights": {
+            "user_knn": 0.08333333333333333,
+            "item_knn": 0.08333333333333333,
+            "matrix_factorization": 0.08333333333333333,
+            "content_based": 0.25,
+            "recent_popularity": 0.5
+        },
+        "optimized": true
+    },
+    "online_policy": {
+        "reuse_offline_parameters": true,
+        "reuse_offline_user_ids": false,
+        "reuse_offline_video_ids": false,
+        "reuse_offline_matrices": false,
+        "reuse_offline_latent_factors": false,
+        "train_on_real_app_interactions": true,
+        "revalidate_parameters_online": true,
+        "cold_start": "user_interests",
+        "fallback": "content_based"
+    }
+}

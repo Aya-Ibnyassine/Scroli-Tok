@@ -9,6 +9,7 @@ MODELS = [
     "user_knn",
     "item_knn",
     "matrix_factorization",
+    "hybrid",
 ]
 
 

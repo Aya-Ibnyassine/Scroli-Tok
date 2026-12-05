@@ -6,94 +6,126 @@ from src.train import MODELS
 from src.compare_models import load_results, check_protocol
 
 
-# ==========================================
-# 1. CONFIGURATION SCIENTIFIQUE COMMUNE
-# ==========================================
-
 RELEVANCE_THRESHOLD = 0.5421081185340881
-
 NORMALIZATION = "watch_ratio / (1 + watch_ratio)"
-
 SELECTION_METRIC = "NDCG@10"
 
+METRICS = [
+    "PRECISION@10",
+    "RECALL@10",
+    "NDCG@10",
+    "F1@10",
+    "Coverage@10",
+]
 
-# ==========================================
-# 2. CHARGEMENT DES INFORMATIONS
-# ==========================================
+CONFIG_PATH = (
+    METRICS_DIR.parent.parent
+    / "artifacts"
+    / "config"
+    / "recommendation_config.json"
+)
 
-def load_training_info():
 
-    path = METRICS_DIR / "training_times.json"
-
-    if not path.exists():
-        return {}
-
+def read_json(path):
     with path.open("r", encoding="utf-8") as file:
         return json.load(file)
 
 
-# ==========================================
-# 3. CONSTRUCTION DE LA CONFIGURATION
-# ==========================================
-
 def build_config():
 
-    results, missing = load_results("validation")
+    validation, missing_validation = load_results("validation")
+    test, missing_test = load_results("test")
 
-    if not results:
-        raise ValueError("Aucun resultat disponible")
+    if missing_validation or missing_test:
+        raise ValueError(
+            f"Resultats manquants : "
+            f"Validation={missing_validation}, Test={missing_test}"
+        )
 
-    check_protocol(results)
+    check_protocol(validation)
+    check_protocol(test)
 
-    training = load_training_info()
+    training = read_json(
+        METRICS_DIR / "training_times.json"
+    )
 
-    results_by_model = {
+    validation_by_model = {
         result["model"]: result
-        for result in results
+        for result in validation
+    }
+
+    test_by_model = {
+        result["model"]: result
+        for result in test
     }
 
     models = {}
 
     for name in MODELS:
 
-        metrics = results_by_model.get(name)
-        info = training.get(name, {})
+        val = validation_by_model[name]
+        tst = test_by_model[name]
+        info = training[name]
+
+        params = info.get("parameters")
+
+        if name in (
+            "user_knn",
+            "item_knn",
+            "matrix_factorization",
+            "content_based",
+            "hybrid",
+        ):
+
+            optimization = read_json(
+                METRICS_DIR / f"optimization_{name}.json"
+            )
+
+            if optimization["split"] != "validation":
+                raise ValueError(
+                    f"Split optimisation invalide : {name}"
+                )
+
+            if optimization["best_params"] != params:
+                raise ValueError(
+                    f"Parametres incompatibles : {name}"
+                )
 
         models[name] = {
-            "evaluated": metrics is not None,
-            "parameters": info.get("parameters"),
+            "evaluated": True,
+            "parameters": params,
             "parameters_source": info.get(
                 "parameters_source"
             ),
             "validation_metrics": {
-                metric: metrics.get(metric)
-                for metric in [
-                    "PRECISION@10",
-                    "RECALL@10",
-                    "NDCG@10",
-                    "F1@10",
-                    "Coverage@10",
-                ]
-            } if metrics is not None else None,
+                metric: val[metric]
+                for metric in METRICS
+            },
+            "test_metrics": {
+                metric: tst[metric]
+                for metric in METRICS
+            },
         }
 
-    available = [
-        result for result in results
-        if result.get(SELECTION_METRIC) is not None
-    ]
-
-    best = (
-        max(
-            available,
-            key=lambda result: result[SELECTION_METRIC]
-        )
-        if available else None
+    best_validation = max(
+        validation,
+        key=lambda result: result[SELECTION_METRIC]
     )
 
-    config = {
+    best_test = max(
+        test,
+        key=lambda result: result[SELECTION_METRIC]
+    )
+
+    hybrid_weights = models["hybrid"]["parameters"]["weights"]
+
+    if abs(sum(hybrid_weights.values()) - 1.0) > 1e-8:
+        raise ValueError("Poids Hybrid invalides")
+
+    return {
         "project": "ScroliTok",
-        "status": "draft",
-        "ready_for_online": False,
+        "status": "final",
+        "ready_for_online": True,
 
         "dataset": {
             "name": "KuaiRec Big Matrix",
@@ -106,23 +138,24 @@ def build_config():
 
         "normalization": {
             "formula": NORMALIZATION,
-            "offline_relevance_threshold": (
-                RELEVANCE_THRESHOLD
-            ),
+            "offline_relevance_threshold": RELEVANCE_THRESHOLD,
             "threshold_method": "train_quantile_75",
         },
 
         "selection": {
             "metric": SELECTION_METRIC,
             "split": "validation",
-            "selected_model": None,
-            "best_observed_model": (
-                best["model"] if best else None
-            ),
-            "best_observed_score": (
-                best[SELECTION_METRIC] if best else None
-            ),
-            "missing_models": missing,
+            "selected_model": best_validation["model"],
+            "best_observed_model": best_validation["model"],
+            "best_observed_score": best_validation[
+                SELECTION_METRIC
+            ],
+            "selected_model_test_score": test_by_model[
+                best_validation["model"]
+            ][SELECTION_METRIC],
+            "best_test_model": best_test["model"],
+            "best_test_score": best_test[SELECTION_METRIC],
+            "missing_models": [],
         },
 
         "recency": {
@@ -135,8 +168,8 @@ def build_config():
         "models": models,
 
         "hybrid": {
-            "weights": None,
-            "optimized": False,
+            "weights": hybrid_weights,
+            "optimized": True,
         },
 
         "online_policy": {
@@ -152,27 +185,15 @@ def build_config():
         },
     }
 
-    return config
-
-
-# ==========================================
-# 4. SAUVEGARDE
-# ==========================================
 
 def save_config(config):
 
-    METRICS_DIR.mkdir(
+    CONFIG_PATH.parent.mkdir(
         parents=True,
         exist_ok=True,
     )
 
-    path = (
-        METRICS_DIR /
-        "recommendation_config_draft.json"
-    )
-
-    with path.open("w", encoding="utf-8") as file:
-
+    with CONFIG_PATH.open("w", encoding="utf-8") as file:
         json.dump(
             config,
             file,
@@ -181,42 +202,25 @@ def save_config(config):
             allow_nan=False,
         )
 
-    print("Configuration sauvegardee :", path)
+    print("Configuration sauvegardee :", CONFIG_PATH)
 
-
-# ==========================================
-# 5. PROGRAMME PRINCIPAL
-# ==========================================
 
 def main():
 
     config = build_config()
-
     save_config(config)
 
-    print("\n===== CONFIGURATION OFFLINE =====")
+    selection = config["selection"]
+
+    print("\n===== CONFIGURATION OFFLINE FINALE =====")
 
     print("Statut :", config["status"])
-
-    print(
-        "Meilleur modele actuel :",
-        config["selection"]["best_observed_model"],
-    )
-
-    print(
-        "NDCG@10 :",
-        config["selection"]["best_observed_score"],
-    )
-
-    print(
-        "Modeles manquants :",
-        config["selection"]["missing_models"],
-    )
-
-    print(
-        "Pret pour Online :",
-        config["ready_for_online"],
-    )
+    print("Modele selectionne :", selection["selected_model"])
+    print("NDCG@10 Validation :", selection["best_observed_score"])
+    print("NDCG@10 Test :", selection["selected_model_test_score"])
+    print("Meilleur modele Test :", selection["best_test_model"])
+    print("Meilleur NDCG@10 Test :", selection["best_test_score"])
+    print("Pret pour Online :", config["ready_for_online"])
 
     print("\nEXPORT TERMINE")
 

@@ -79,5 +79,23 @@
         "training_time_seconds": 51.66031489998568,
         "model_size_mb": 42.8081693649292,
         "artifact": "matrix_factorization.joblib"
+    },
+    "hybrid": {
+        "model": "hybrid",
+        "status": "trained",
+        "split": "train",
+        "parameters": {
+            "weights": {
+                "user_knn": 0.08333333333333333,
+                "item_knn": 0.08333333333333333,
+                "matrix_factorization": 0.08333333333333333,
+                "content_based": 0.25,
+                "recent_popularity": 0.5
+            }
+        },
+        "parameters_source": "validation_optimization",
+        "training_time_seconds": 0.46141749999998183,
+        "model_size_mb": 483.43394565582275,
+        "artifact": "hybrid.joblib"
     }
 }
