@@ -32,5 +32,52 @@
         "training_time_seconds": 0.12914750000072672,
         "model_size_mb": 0.018880844116210938,
         "artifact": "recent_popularity.joblib"
+    },
+    "user_knn": {
+        "model": "user_knn",
+        "status": "trained",
+        "split": "train",
+        "parameters": {
+            "k": 50,
+            "fallback_shrinkage": 20.0,
+            "neighbor_shrinkage": 2.0,
+            "recency_half_life_days": 1
+        },
+        "parameters_source": "validation_optimization",
+        "training_time_seconds": 2.8171062000037637,
+        "model_size_mb": 387.7129373550415,
+        "artifact": "user_knn.joblib"
+    },
+    "item_knn": {
+        "model": "item_knn",
+        "status": "trained",
+        "split": "train",
+        "parameters": {
+            "k": 10,
+            "fallback_shrinkage": 20.0,
+            "neighbor_shrinkage": 2.0,
+            "recency_half_life_days": 1
+        },
+        "parameters_source": "validation_optimization",
+        "training_time_seconds": 2.320499800000107,
+        "model_size_mb": 323.3299083709717,
+        "artifact": "item_knn.joblib"
+    },
+    "matrix_factorization": {
+        "model": "matrix_factorization",
+        "status": "trained",
+        "split": "train",
+        "parameters": {
+            "n_factors": 32,
+            "n_iters": 10,
+            "reg": 1.0,
+            "random_state": 42,
+            "fallback_shrinkage": 0.0,
+            "recency_half_life_days": 1
+        },
+        "parameters_source": "validation_optimization",
+        "training_time_seconds": 51.66031489998568,
+        "model_size_mb": 42.8081693649292,
+        "artifact": "matrix_factorization.joblib"
     }
 }

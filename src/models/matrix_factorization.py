@@ -2,383 +2,227 @@ from pathlib import Path
 
 import joblib
 import numpy as np
+import pandas as pd
 from scipy.sparse import csr_matrix
 from threadpoolctl import threadpool_limits
 
 
 class MatrixFactorizationModel:
+    """ALS régularisé sur les scores observés, avec récence optionnelle."""
 
     def __init__(
         self,
         n_factors=32,
         n_iters=10,
         reg=0.1,
-        random_state=42
+        random_state=42,
+        fallback_shrinkage=0.0,
+        recency_half_life_days=None,
     ):
-
-        for name, value in [
-            ("n_factors", n_factors),
-            ("n_iters", n_iters)
-        ]:
+        for name, value in [("n_factors", n_factors), ("n_iters", n_iters)]:
             if (
                 isinstance(value, (bool, np.bool_))
                 or not isinstance(value, (int, np.integer))
                 or value < 1
             ):
-                raise ValueError(
-                    f"{name} doit être un entier positif"
-                )
+                raise ValueError(f"{name} doit être un entier positif")
 
-        if not np.isfinite(reg) or reg <= 0:
-            raise ValueError(
-                "reg doit être strictement positif et fini"
-            )
+        for name, value, minimum in [
+            ("reg", reg, 0),
+            ("fallback_shrinkage", fallback_shrinkage, 0),
+        ]:
+            if (
+                isinstance(value, (bool, np.bool_))
+                or not isinstance(value, (int, float, np.integer, np.floating))
+                or not np.isfinite(value)
+                or value < minimum
+                or (name == "reg" and value == 0)
+            ):
+                raise ValueError(f"{name} invalide")
 
-        self.n_factors = n_factors
-        self.n_iters = n_iters
-        self.reg = reg
+        if recency_half_life_days is not None and (
+            isinstance(recency_half_life_days, (bool, np.bool_))
+            or not isinstance(recency_half_life_days, (int, float, np.integer, np.floating))
+            or not np.isfinite(recency_half_life_days)
+            or recency_half_life_days <= 0
+        ):
+            raise ValueError("recency_half_life_days doit être positif et fini")
+
+        self.n_factors = int(n_factors)
+        self.n_iters = int(n_iters)
+        self.reg = float(reg)
         self.random_state = random_state
+        self.fallback_shrinkage = float(fallback_shrinkage)
+        self.recency_half_life_days = recency_half_life_days
 
-    # ==========================================
-    # Entraînement du modèle
-    # ==========================================
+    # 1. Pondération temporelle
+    def _compute_temporal_weights(self, train):
+        if "timestamp" not in train.columns:
+            raise ValueError("La colonne timestamp est obligatoire pour la récence")
 
+        timestamps = pd.to_datetime(train["timestamp"], utc=True, errors="coerce")
+        if timestamps.isna().any():
+            raise ValueError("Timestamps invalides")
+        if timestamps.empty:
+            return np.empty(0, dtype=np.float32)
+
+        ages_days = (timestamps.max() - timestamps).dt.total_seconds().to_numpy() / 86400.0
+        weights = np.exp2(-ages_days / self.recency_half_life_days)
+        return np.clip(weights, 1e-8, 1.0).astype(np.float32)
+
+    # 2. Entraînement
     def fit(self, train, items, user_ids, video_ids):
-
-        # Identifiants numériques et textuels
         self.user_ids = np.asarray(user_ids, dtype=object)
         self.video_ids = np.asarray(video_ids, dtype=object)
 
         if self.user_ids.ndim != 1 or self.video_ids.ndim != 1:
-            raise ValueError(
-                "Les identifiants doivent former des tableaux 1D"
-            )
+            raise ValueError("Les identifiants doivent former des tableaux 1D")
 
-        # Correspondance entre identifiants et indices
-        self.user_index = {
-            uid: i for i, uid in enumerate(self.user_ids)
-        }
+        self.user_index = {uid: i for i, uid in enumerate(self.user_ids)}
+        self.video_index = {vid: i for i, vid in enumerate(self.video_ids)}
+        shape = (len(self.user_ids), len(self.video_ids))
 
-        self.video_index = {
-            vid: i for i, vid in enumerate(self.video_ids)
-        }
-
-        # Dimensions dynamiques
-        shape = (
-            len(self.user_ids),
-            len(self.video_ids)
-        )
-
-        if (
-            len(self.user_index) != shape[0]
-            or len(self.video_index) != shape[1]
-        ):
+        if len(self.user_index) != shape[0] or len(self.video_index) != shape[1]:
             raise ValueError("Identifiants dupliqués")
 
-        # Conversion des identifiants en indices matriciels
         rows = train["user_id"].map(self.user_index)
         cols = train["video_id"].map(self.video_index)
-
         if rows.isna().any() or cols.isna().any():
-            raise ValueError(
-                "Identifiants absents des mappings"
-            )
+            raise ValueError("Identifiants absents des mappings")
 
         rows = rows.to_numpy(dtype=np.int32)
         cols = cols.to_numpy(dtype=np.int32)
-
         values = train["score"].to_numpy(dtype=np.float32)
-
-        if (
-            not np.isfinite(values).all()
-            or np.any((values < 0) | (values > 1))
-        ):
+        if not np.isfinite(values).all() or np.any((values < 0) | (values > 1)):
             raise ValueError("Scores invalides")
 
-        # Matrice creuse des scores observés
-        ratings = csr_matrix(
-            (values, (rows, cols)),
-            shape=shape
-        )
-
-        # Nombre d'interactions observées
         counts = csr_matrix(
-            (
-                np.ones(len(values), dtype=np.float32),
-                (rows, cols)
-            ),
-            shape=shape
+            (np.ones(len(values), dtype=np.float32), (rows, cols)), shape=shape
         )
-
-        # Moyenne des interactions répétées
-        ratings.data /= counts.data
-
-        # Conserver les interactions réellement observées
         self.observed = counts.astype(bool)
 
+        confidence = None
+        if self.recency_half_life_days is None:
+            ratings = csr_matrix((values, (rows, cols)), shape=shape)
+            ratings.data /= counts.data
+        else:
+            weights = self._compute_temporal_weights(train)
+            ratings = csr_matrix((values * weights, (rows, cols)), shape=shape)
+            confidence = csr_matrix((weights, (rows, cols)), shape=shape)
+
+            # Moyenne pondérée des répétitions, puis confiance moyenne par paire.
+            ratings.data /= confidence.data
+            confidence.data /= counts.data
+
         del counts
-
-        # Moyenne globale du train
-        # Fallback de 0.5 en l'absence d'interactions
-        self.global_mean = (
-            float(ratings.data.mean())
-            if ratings.nnz
-            else 0.5
-        )
-
-        # Nombre d'observations par vidéo
-        item_counts = np.asarray(
-            self.observed.sum(axis=0)
-        ).ravel()
-
-        # Scores moyens des vidéos pour le Cold Start
-        self.video_means = np.full(
-            shape[1],
-            self.global_mean,
-            dtype=np.float32
-        )
-
-        np.divide(
-            np.asarray(ratings.sum(axis=0)).ravel(),
-            item_counts,
-            out=self.video_means,
-            where=item_counts > 0
-        )
-
-        # Identifier les utilisateurs et vidéos actifs
-        self.active_users = (
-            np.diff(ratings.indptr) > 0
-        )
-
+        # Ne pas éliminer les zéros : un score zéro observé est une observation.
+        item_counts = np.asarray(self.observed.sum(axis=0)).ravel()
+        self.active_users = np.diff(self.observed.indptr) > 0
         self.active_items = item_counts > 0
 
-        # ======================================
-        # Initialisation des facteurs latents
-        # ======================================
+        # 3. Moyennes de secours (cold start)
+        if confidence is None:
+            self.global_mean = float(ratings.data.mean()) if ratings.nnz else 0.5
+            totals = np.asarray(ratings.sum(axis=0)).ravel()
+            support = item_counts
+        else:
+            totals = np.asarray(ratings.multiply(confidence).sum(axis=0)).ravel().astype(np.float64)
+            support = np.asarray(confidence.sum(axis=0)).ravel().astype(np.float64)
+            self.global_mean = float(totals.sum() / support.sum()) if support.sum() else 0.5
 
-        rng = np.random.default_rng(
-            self.random_state
+        self.video_means = np.full(shape[1], self.global_mean, dtype=np.float32)
+        lam = self.fallback_shrinkage
+        np.divide(
+            totals + lam * self.global_mean,
+            support + lam,
+            out=self.video_means,
+            where=(support + lam) > 0,
         )
 
-        # Facteurs latents des utilisateurs
-        self.P = np.zeros(
-            (shape[0], self.n_factors),
-            dtype=np.float32
-        )
-
-        # Facteurs latents des vidéos
-        self.Q = rng.normal(
-            0,
-            0.1,
-            (shape[1], self.n_factors)
-        ).astype(np.float32)
-
-        # Annuler les facteurs des vidéos sans interactions
+        # 4. Initialisation des facteurs latents
+        rng = np.random.default_rng(self.random_state)
+        self.P = np.zeros((shape[0], self.n_factors), dtype=np.float32)
+        self.Q = rng.normal(0, 0.1, (shape[1], self.n_factors)).astype(np.float32)
         self.Q[~self.active_items] = 0
-
-        # Aucun apprentissage possible sans observations
         if ratings.nnz == 0:
             return self
 
-        # Transposition pour optimiser les vidéos
         item_ratings = ratings.T.tocsr()
+        item_confidence = confidence.T.tocsr() if confidence is not None else None
+        regularizer = self.reg * np.eye(self.n_factors, dtype=np.float32)
 
-        # Matrice de régularisation
-        regularizer = self.reg * np.eye(
-            self.n_factors,
-            dtype=np.float32
-        )
-
-        # ======================================
-        # Apprentissage ALS
-        # ======================================
-
-        with threadpool_limits(
-            limits=1,
-            user_api="blas"
-        ):
-
+        # 5. Alternating Least Squares
+        with threadpool_limits(limits=1, user_api="blas"):
             for _ in range(self.n_iters):
-
-                # Fixer Q et optimiser P
-                self._update(
-                    ratings,
-                    self.P,
-                    self.Q,
-                    regularizer
-                )
-
-                # Fixer P et optimiser Q
-                self._update(
-                    item_ratings,
-                    self.Q,
-                    self.P,
-                    regularizer
-                )
-
+                self._update(ratings, self.P, self.Q, regularizer, confidence)
+                self._update(item_ratings, self.Q, self.P, regularizer, item_confidence)
         return self
 
-    # ==========================================
-    # Mise à jour des facteurs latents
-    # ==========================================
-
-    def _update(
-        self,
-        ratings,
-        target,
-        fixed,
-        regularizer
-    ):
-
+    # 6. Moindres carrés pondérés
+    def _update(self, ratings, target, fixed, regularizer, confidence=None):
         for i in range(ratings.shape[0]):
-
             lo, hi = ratings.indptr[i:i + 2]
-
-            # Aucune interaction observée
             if lo == hi:
                 target[i] = 0
                 continue
 
-            # Facteurs des entités réellement observées
-            X = fixed[
-                ratings.indices[lo:hi]
-            ]
+            X = fixed[ratings.indices[lo:hi]]
+            y = ratings.data[lo:hi] - self.global_mean
 
-            # Scores observés centrés
-            y = (
-                ratings.data[lo:hi]
-                - self.global_mean
-            )
+            if confidence is None:
+                A = X.T @ X + regularizer
+                b = X.T @ y
+            else:
+                # Les matrices CSR partagent le même support, zéros inclus.
+                w = confidence.data[lo:hi]
+                A = X.T @ (w[:, None] * X) + regularizer
+                b = X.T @ (w * y)
 
-            # Moindres carrés régularisés
-            A = X.T @ X + regularizer
-
-            b = X.T @ y
-
-            # Résolution du système linéaire
             target[i] = np.linalg.solve(A, b)
 
-    # ==========================================
-    # Prédiction des scores
-    # ==========================================
-
+    # 7. Prédiction des scores normalisés
     def score(self, user_id, candidate_ids):
-
-        # Récupérer les indices des vidéos candidates
-        indices = np.array(
-            [
-                self.video_index.get(v, -1)
-                for v in candidate_ids
-            ],
-            dtype=np.int64
-        )
-
+        indices = np.array([self.video_index.get(v, -1) for v in candidate_ids], dtype=np.int64)
         known = indices >= 0
-
-        # Fallback pour les vidéos inconnues
-        scores = np.full(
-            len(indices),
-            self.global_mean,
-            dtype=np.float32
-        )
-
-        # Fallback pour les vidéos connues
-        scores[known] = self.video_means[
-            indices[known]
-        ]
+        scores = np.full(len(indices), self.global_mean, dtype=np.float32)
+        scores[known] = self.video_means[indices[known]]
 
         u = self.user_index.get(user_id)
-
-        # Nouvel utilisateur ou utilisateur sans historique
         if u is None or not self.active_users[u]:
             return scores
 
-        # Sélectionner les vidéos actives
         positions = np.flatnonzero(known)
-
-        positions = positions[
-            self.active_items[indices[positions]]
-        ]
-
-        # Produit scalaire des facteurs latents
-        scores[positions] = (
-            self.global_mean
-            + self.Q[indices[positions]] @ self.P[u]
-        )
-
+        positions = positions[self.active_items[indices[positions]]]
+        scores[positions] = self.global_mean + self.Q[indices[positions]] @ self.P[u]
         return np.clip(scores, 0, 1)
 
-    # ==========================================
-    # Recommandations Top-K
-    # ==========================================
-
+    # 8. Recommandations Top-K
     def recommend(self, user_id, top_k=10):
-
         if (
             isinstance(top_k, (bool, np.bool_))
             or not isinstance(top_k, (int, np.integer))
             or top_k < 1
         ):
-            raise ValueError(
-                "top_k doit être un entier positif"
-            )
+            raise ValueError("top_k doit être un entier positif")
 
-        mask = np.ones(
-            len(self.video_ids),
-            dtype=bool
-        )
-
+        mask = np.ones(len(self.video_ids), dtype=bool)
         u = self.user_index.get(user_id)
-
-        # Exclure les vidéos déjà observées
         if u is not None:
-
-            mask[
-                self.observed[u].indices
-            ] = False
-
+            mask[self.observed[u].indices] = False
         ids = self.video_ids[mask]
-
-        # Calcul des scores
         scores = self.score(user_id, ids)
-
-        # Trier par score décroissant
-        order = np.argsort(
-            -scores,
-            kind="stable"
-        )[:top_k]
-
+        order = np.argsort(-scores, kind="stable")[:top_k]
         return ids[order]
 
-    # ==========================================
-    # Sauvegarde du modèle
-    # ==========================================
-
+    # 9. Sauvegarde et chargement
     def save(self, path):
-
         path = Path(path)
-
-        path.parent.mkdir(
-            parents=True,
-            exist_ok=True
-        )
-
+        path.parent.mkdir(parents=True, exist_ok=True)
         joblib.dump(self, path)
-
-    # ==========================================
-    # Chargement du modèle
-    # ==========================================
 
     @classmethod
     def load(cls, path):
-
-        # Charger uniquement des fichiers de confiance
         model = joblib.load(path)
-
         if not isinstance(model, cls):
-            raise TypeError(
-                "Le fichier ne contient pas un "
-                "MatrixFactorizationModel"
-            )
-
+            raise TypeError("Le fichier ne contient pas un MatrixFactorizationModel")
         return model
