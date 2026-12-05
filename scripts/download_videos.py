@@ -45,9 +45,8 @@ CATEGORIES = {
     "History": "ancient ruins castle monument",
 }
 
-# 2 vidéos par catégorie x 31 catégories = 62 vidéos (cible 40 à 80 vidéos)
-# Note : l'API Pixabay exige per_page >= 3 ; on prend les 2 premiers résultats valides.
-VIDEOS_PER_CATEGORY = 2
+# Cible : 5 vidéos par catégorie (ou 4 si moins de vidéos valides sont disponibles)
+VIDEOS_PER_CATEGORY = 5
 
 
 def clean_existing_videos():
@@ -72,7 +71,7 @@ def download_from_pixabay():
         params = {
             "key": PIXABAY_API_KEY,
             "q": query,
-            "per_page": max(3, VIDEOS_PER_CATEGORY + 1),
+            "per_page": max(10, VIDEOS_PER_CATEGORY * 2),
         }
         res = requests.get(url, params=params, timeout=20)
         res.raise_for_status()
